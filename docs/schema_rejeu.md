@@ -35,9 +35,10 @@ Pour éviter les index équivalents en double sur la base existante, renommer au
 ## Contrat des tables
 
 `measurements` conserve les 25 colonnes existantes et la clé
-`(building_id, timestamp_local)`. Les trois retards de contexte sont toujours
-calculés dans `prepare_data`. Les partitions et les paramètres du modèle ne
-changent pas. Le schéma conserve toutes les mesures, même non exploitables.
+`(building_id, timestamp_local)`. Les variables historiques sont calculées
+causalement depuis les mesures antérieures. Le benchmark utilise dix variables
+non simulées et garde les partitions temporelles. Le schéma conserve toutes
+les mesures, même non exploitables.
 
 `replay_runs` identifie une expérience sur un bâtiment, sa période et son curseur
 `last_processed_at`. Il conserve la version et l'empreinte du modèle, l'empreinte
@@ -56,10 +57,11 @@ persistante est active, au maximum une par prédiction. Ce n'est pas encore un
 regroupement en épisodes. Les hypothèses ne confirment pas une panne.
 
 La base impose les clés, types, valeurs finies et la cohérence du résidu.
-Le futur code de rejeu devra contrôler la période, la disponibilité causale des
-variables et l'application effective de la règle persistante avant toute alerte.
-La présence de l'historique complet en base ne doit pas permettre au dashboard
-de révéler des mesures postérieures au curseur du rejeu.
+Le module local `twin/replay.py` contrôle la partition test, les variables
+disponibles avant la cible et l'application effective de la règle persistante.
+Il n'écrit pas encore dans ces tables. La présence de l'historique complet en
+base ne doit pas permettre au dashboard de révéler des mesures postérieures au
+curseur du rejeu.
 
 ## Historique insuffisant et continuité horaire
 
@@ -75,6 +77,10 @@ ou une variable requise indisponible suspend la prédiction ; cette heure doit
 aussi interrompre la persistance des dépassements. Les horodatages du dataset
 restent des heures locales US/Central sans conversion UTC inventée ; les dates
 d'exécution utilisent `timestamptz`.
+
+Le rejeu local prédit avant de révéler la consommation de la cible, met à jour
+l'historique à chaque heure et suspend la prédiction après une heure manquante
+jusqu'à ce que les fenêtres historiques soient à nouveau complètes.
 
 ## Accès
 

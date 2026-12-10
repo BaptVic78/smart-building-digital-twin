@@ -1,3 +1,4 @@
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -87,8 +88,8 @@ class DatasetTests(unittest.TestCase):
             restored, actual_metadata, _ = read_dataset(directory)
             self.assertEqual(actual_metadata, metadata)
             self.assertEqual(len(restored), len(frame))
-            with sqlite3.connect(
-                Path(directory) / f"{TABLE_NAME}.sqlite"
+            with closing(
+                sqlite3.connect(Path(directory) / f"{TABLE_NAME}.sqlite")
             ) as connection:
                 tables = connection.execute(
                     "select name from sqlite_master where type='table'"

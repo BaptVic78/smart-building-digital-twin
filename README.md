@@ -8,12 +8,27 @@ et 25 colonnes avec la configuration fournie. Le schéma Supabase ajoute
 
 La consommation et la météo proviennent des historiques BDG2. L’occupation, la
 température intérieure et l’énergie thermique HVAC sont simulées et signalées
-comme telles. Le dataset prépare la prévision à une heure ; les modèles Ridge et XGBoost sont entraînés dans
-`notebooks/03_modeles_reference.ipynb`. Une règle d’alerte sur les résidus
-est calibrée sur validation ; le rejeu du test reste à implémenter.
+comme telles. Le benchmark et l’entraînement à une heure sont centralisés dans
+`twin/training.py` (le notebook `notebooks/03_modeles_reference.ipynb` conserve
+les visualisations). Les seuils sont calibrés sur validation; le rejeu causal,
+les recommandations et deux scénarios locaux sont disponibles dans le dashboard.
+Il n’y a ni flux temps réel ni commande de bâtiment.
+
+Le prototype vise l'aide à la décision d'un responsable d'exploitation de
+bureaux : il ne lit pas un flux temps réel et ne commande aucun équipement.
+Le segment, la proposition de valeur et le benchmark sont des hypothèses à
+valider avec des utilisateurs ; voir
+[docs/positionnement-produit.md](docs/positionnement-produit.md).
 
 Le plan des dossiers et les fichiers supprimables sont décrits dans
 [docs/organisation.md](docs/organisation.md).
+
+Le dossier de soutenance en cours comprend le
+[plan de test](docs/plan_de_test.md), le [rapport de test](docs/rapport_de_test.md),
+le [registre des risques](docs/registre_des_risques.md),
+l’[architecture technique](docs/architecture_technique.md), le
+[post-mortem](docs/post_mortem.md) et la
+[trame de soutenance](docs/support_soutenance.md).
 
 ## 1. Installer
 
@@ -165,9 +180,13 @@ python -m streamlit run app.py
 ```
 
 Ouvrir [http://localhost:8501](http://localhost:8501). Le dashboard lit la table
-unique locale : historique, contexte simulé, qualité et données d’entraînement.
-Le filtre de période et le téléchargement CSV restent disponibles. Après une
-nouvelle préparation, utiliser « Actualiser les exports ».
+unique locale : historique, contexte simulé, qualité, prévision, alertes,
+recommandations et scénarios. Le filtre de période et le téléchargement CSV
+restent disponibles. Pour générer les modèles une première fois, lancer
+`python -m twin prepare`, puis `python -m twin.training`, et exécuter les
+démonstrations déterministes dans l’onglet « Scénarios ». Les sorties restent
+locales dans `outputs/replays/`.
+Après une nouvelle préparation, utiliser « Actualiser les exports ».
 
 L’écran de suivi montre les derniers historiques exportés ; aucun flux temps
 réel n’est connecté. Les températures intérieures, l’occupation et le HVAC sont
@@ -243,8 +262,10 @@ Si une autre base possède encore `training_measurements`, suivre la procédure
 pour l'ancien nom dans [docs/schema_rejeu.md](docs/schema_rejeu.md) avant de
 charger les données. `schema.sql` ne renomme pas une table existante.
 
-Le dashboard et l'entraînement lisent encore les exports locaux. Le téléchargement
-d'un snapshot depuis Supabase et l'écriture des résultats de rejeu restent à implémenter.
+Le dashboard et l'entraînement lisent encore les exports locaux. Les résultats
+de rejeu sont intégrés au dashboard mais restent locaux ; le téléchargement
+d'un snapshot depuis Supabase et l'écriture distante des résultats ne sont pas
+implémentés.
 
 ## 7. Vérifier et contribuer
 
@@ -275,8 +296,36 @@ python -m twin.training
 python -m twin.training --evaluate-test
 ```
 
-La commande conserve les 13 variables, les partitions temporelles et les paramètres
-Ridge/XGBoost. Elle remplace le modèle et la règle dans `outputs/models/`.
+La commande compare les baselines t−1, t−24, moyennes mobiles 24 h/168 h,
+Ridge, LightGBM et XGBoost sur les dix variables non simulées du contrat du
+dataset. La sélection du modèle appris se fait uniquement sur validation.
+Le modèle choisi, les seuils et l'Isolation Forest sont sauvegardés dans
+`outputs/models/`.
 `--dataset` et `--output` permettent de choisir d'autres chemins.
 Le notebook `notebooks/03_modeles_reference.ipynb` appelle les mêmes fonctions
-pour afficher les tableaux et les graphiques. Le rejeu n'est pas encore implémenté.
+pour afficher les tableaux et les graphiques. Le rejeu chronologique est
+disponible dans le dashboard et en CLI locale, sans écriture vers Supabase :
+
+```bash
+python -m twin.replay --scenario hvac_overconsumption
+python -m twin.replay --scenario heatwave --duration-hours 24
+```
+
+Le rejeu est limité à la partition test, prédit avant de révéler chaque mesure,
+et écrit des traces CSV/JSON dans `outputs/replays/`. Les injections sont
+paramétrables avec `--scenario-start`, `--duration-hours`, `--additional-kwh`
+et `--temperature-delta-c`. Les scores décrivent uniquement ces scénarios
+artificiels connus, pas la détection d'anomalies réelles.
+
+Chaque alerte persistante produit aussi une action de vérification, son motif,
+le niveau du signal et ses limites; les contextes d'occupation et de température
+intérieure sont explicitement simulés. Pour la comparaison d'impact d'une vague
+de chaleur avec et sans adaptation :
+
+```bash
+python -m twin.impact
+```
+
+Le calcul physique est une hypothèse (COP 3, tarif 0,20 €/kWh, consigne nominale
+25 °C puis 23 °C après deux heures). Il rapporte l'effet sur le confort et
+l'énergie estimée, sans pilotage automatique ni validation sur un bâtiment réel.

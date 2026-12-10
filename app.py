@@ -5,6 +5,7 @@ import pandas as pd
 import streamlit as st
 
 from dashboard.data import ROOT, DashboardData, load_dashboard_data
+from dashboard.scenarios import load_saved_scenario, run_demo_scenario
 
 
 st.set_page_config(
@@ -138,11 +139,41 @@ def render_overview(data: DashboardData, building_id: str):
     states = states.set_index("timestamp_local")
     states = states.loc[states.index.isin(measurements.index)]
 
-    historical_tab, simulation_tab, quality_tab, training_tab = st.tabs(
+    scenario_options = {
+        "Surconsommation HVAC": "hvac_overconsumption",
+        "Vague de chaleur": "heatwave",
+    }
+    selected_scenario_label = st.selectbox(
+        "Scénario de démonstration affiché",
+        list(scenario_options),
+    )
+    selected_scenario = scenario_options[selected_scenario_label]
+    saved_scenarios = {}
+    scenario_errors = {}
+    for name in scenario_options.values():
+        try:
+            saved_scenarios[name] = load_saved_scenario(name, ROOT)
+        except (FileNotFoundError, OSError, ValueError) as error:
+            scenario_errors[name] = str(error)
+
+    (
+        historical_tab,
+        simulation_tab,
+        quality_tab,
+        forecast_tab,
+        alert_tab,
+        recommendation_tab,
+        scenario_tab,
+        training_tab,
+    ) = st.tabs(
         [
             "Historique énergétique",
             "Simulation",
             "Qualité des données",
+            "Prévision",
+            "Alertes",
+            "Recommandations",
+            "Scénarios",
             "Données d’entraînement",
         ]
     )
@@ -267,10 +298,232 @@ def render_overview(data: DashboardData, building_id: str):
         with st.expander("Rapport qualité complet"):
             st.json(data.quality_report)
 
+    with forecast_tab:
+        saved = saved_scenarios.get(selected_scenario)
+        if selected_scenario in scenario_errors:
+            st.error(scenario_errors[selected_scenario])
+        elif saved is None:
+            st.info(
+                "Aucun résultat enregistré. Ouvrez l’onglet Scénarios et lancez "
+                "une démonstration reproductible."
+            )
+        else:
+            predictions = saved["predictions"]
+            valid = predictions["actual_kwh"].notna() & predictions[
+                "predicted_kwh"
+            ].notna()
+            if not valid.any():
+                st.info("Aucune heure du rejeu ne contient une prévision évaluable.")
+            else:
+                errors = predictions.loc[valid, "residual_kwh"]
+                columns = st.columns(3)
+                columns[0].metric(
+                    "MAE du rejeu",
+                    f"{errors.abs().mean():.2f} kWh",
+                )
+                columns[1].metric(
+                    "RMSE du rejeu",
+                    f"{np.sqrt((errors**2).mean()):.2f} kWh",
+                )
+                columns[2].metric(
+                    "Heures évaluées",
+                    f"{int(valid.sum()):,}".replace(",", " "),
+                )
+                st.line_chart(
+                    predictions[["predicted_kwh", "actual_kwh"]].rename(
+                        columns={
+                            "predicted_kwh": "Prévision",
+                            "actual_kwh": "Consommation observée ou injectée",
+                        }
+                    ),
+                    y_label="Électricité (kWh/intervalle)",
+                )
+                st.caption(
+                    "Scores calculés sur le rejeu sélectionné, injection comprise; "
+                    "ce ne sont pas les métriques du benchmark sans injection."
+                )
+
+    with alert_tab:
+        saved = saved_scenarios.get(selected_scenario)
+        if selected_scenario in scenario_errors:
+            st.error(scenario_errors[selected_scenario])
+        elif saved is None:
+            st.info("Lancez un scénario pour consulter les alertes.")
+        else:
+            predictions = saved["predictions"]
+            isolation = predictions.get(
+                "isolation_anomaly", pd.Series(False, index=predictions.index)
+            ).fillna(False).astype(bool)
+            active = predictions.loc[
+                predictions["alert_type"].notna() | isolation
+            ].copy()
+            if active.empty:
+                st.info("Aucune alerte n’a été générée sur ce scénario.")
+            else:
+                st.caption(
+                    f"{len(active)} heures d’alerte dans le rejeu. Une alerte "
+                    "signale un écart, pas une panne confirmée."
+                )
+                st.dataframe(
+                    active[
+                        [
+                            "predicted_kwh",
+                            "actual_kwh",
+                            "residual_kwh",
+                            "alert_type",
+                            "isolation_anomaly",
+                        ]
+                    ],
+                    width="stretch",
+                )
+
+    with recommendation_tab:
+        saved = saved_scenarios.get(selected_scenario)
+        if selected_scenario in scenario_errors:
+            st.error(scenario_errors[selected_scenario])
+        elif saved is None:
+            st.info("Lancez un scénario pour consulter les recommandations.")
+        else:
+            recommendations = saved["predictions"]
+            recommendations = recommendations.loc[
+                recommendations["recommendation_action"].notna()
+            ]
+            if recommendations.empty:
+                st.info(
+                    "Aucune recommandation : aucune alerte persistante n’a été "
+                    "générée pour ce scénario."
+                )
+            else:
+                st.dataframe(
+                    recommendations[
+                        [
+                            "recommendation_action",
+                            "recommendation_reason",
+                            "recommendation_confidence",
+                            "outdoor_temperature_c",
+                            "indoor_temperature_simulated_c",
+                            "occupants_simulated",
+                            "recommendation_limit",
+                        ]
+                    ],
+                    width="stretch",
+                )
+                st.warning(
+                    "La température intérieure et l’occupation sont simulées. "
+                    "La recommandation est une vérification à valider par un "
+                    "exploitant, pas un diagnostic ni une commande."
+                )
+
+    with scenario_tab:
+        st.caption(
+            "Les injections sont déterministes, locales et sans écriture distante. "
+            "Aucune alerte aléatoire n’est générée. Sélectionnez ci-dessus le "
+            "scénario à afficher avant de lancer sa démonstration."
+        )
+        left, right = st.columns(2)
+        with left:
+            run_hvac = st.button(
+                "Lancer le scénario HVAC",
+                help="Injecte +8 kWh/h pendant 24 h à partir du 15 août 2017.",
+            )
+        with right:
+            run_heatwave = st.button(
+                "Lancer la vague de chaleur",
+                help="Injecte +8 °C et compare un réglage HVAC hypothétique.",
+            )
+        if run_hvac or run_heatwave:
+            name = (
+                "hvac_overconsumption" if run_hvac else "heatwave"
+            )
+            try:
+                with st.spinner("Rejeu chronologique en cours…"):
+                    run_demo_scenario(data, name, ROOT)
+                st.success("Scénario terminé et résultats locaux enregistrés.")
+                st.rerun()
+            except (FileNotFoundError, OSError, ValueError, KeyError) as error:
+                st.error(f"Impossible d’exécuter le scénario : {error}")
+
+        saved = saved_scenarios.get(selected_scenario)
+        if selected_scenario in scenario_errors:
+            st.error(scenario_errors[selected_scenario])
+        elif saved is None:
+            st.info(
+                "Résultats absents. Les artefacts de modèle doivent exister dans "
+                "`outputs/models/`; aucun accès réseau n’est nécessaire."
+            )
+        else:
+            metrics = saved["metrics"]
+            st.subheader(selected_scenario_label)
+            columns = st.columns(4)
+            columns[0].metric(
+                "Précision scénario",
+                f"{metrics['precision']:.0%}",
+            )
+            columns[1].metric(
+                "Rappel scénario",
+                f"{metrics['recall']:.0%}",
+            )
+            delay = metrics["detection_delay_hours"]
+            columns[2].metric(
+                "Délai",
+                f"{delay} h" if delay is not None else "Non détecté",
+            )
+            columns[3].metric(
+                "Alertes hors injection",
+                str(metrics["scenario_only_false_positive_hours"]),
+            )
+            st.caption(metrics["interpretation"])
+
+            if saved["impact"] is not None:
+                impact = saved["impact"]
+                impact_metrics = impact["metrics"]
+                without = impact_metrics["without_adaptation"]
+                with_action = impact_metrics["with_adaptation"]
+                st.subheader("Contrefactuel : avec ou sans adaptation")
+                st.caption(impact_metrics["adaptation"]["trigger"])
+                columns = st.columns(4)
+                columns[0].metric(
+                    "Heures hors confort",
+                    f"{without['hours_outside_comfort_19_23_c']} → "
+                    f"{with_action['hours_outside_comfort_19_23_c']}",
+                )
+                columns[1].metric(
+                    "Degrés-heures hors confort",
+                    f"{without['comfort_degree_hours']:.1f} → "
+                    f"{with_action['comfort_degree_hours']:.1f}",
+                )
+                columns[2].metric(
+                    "Électricité estimée",
+                    f"{without['estimated_electricity_kwh']:.1f} → "
+                    f"{with_action['estimated_electricity_kwh']:.1f} kWh",
+                )
+                columns[3].metric(
+                    "Coût estimé",
+                    f"{without['estimated_cost']:.2f} → "
+                    f"{with_action['estimated_cost']:.2f} €",
+                )
+                st.line_chart(
+                    impact["hourly"][
+                        [
+                            "indoor_temperature_no_adaptation_c",
+                            "indoor_temperature_with_adaptation_c",
+                        ]
+                    ].rename(
+                        columns={
+                            "indoor_temperature_no_adaptation_c": "Sans adaptation",
+                            "indoor_temperature_with_adaptation_c": "Avec adaptation",
+                        }
+                    ),
+                    y_label="Température intérieure simulée (°C)",
+                )
+                with st.expander("Hypothèses complètes de la simulation"):
+                    st.json(impact_metrics["assumptions"])
+
     with training_tab:
         st.subheader("Table horaire pour la prévision à une heure")
         st.caption(
-            "Les variables d’entrée utilisent le passé. L’occupation et les états thermiques sont simulés."
+            "Les dix variables du benchmark utilisent le passé. "
+            "L’occupation et les états thermiques simulés sont exclus du modèle."
         )
         summary = measurements.groupby("training_split").agg(
             heures=("consumption_kwh", "size"),
@@ -278,7 +531,9 @@ def render_overview(data: DashboardData, building_id: str):
         )
         st.dataframe(summary, width="stretch")
         st.info(
-            "Les annotations d’anomalie sont inconnues (NULL). Aucun modèle n’a encore été entraîné."
+            "Les annotations d’anomalie sont inconnues (NULL). Le modèle de "
+            "démonstration est entraîné localement; les alertes restent à valider "
+            "sur des observations annotées."
         )
         columns = data.metadata["feature_columns"] + [
             "consumption_kwh",

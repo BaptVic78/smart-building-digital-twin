@@ -160,8 +160,8 @@ comparées à l’export local après le chargement réel par lots.
 ## Évolution locale du schéma — 26 octobre 2026
 
 Le dataset local est renommé `measurements`, sans changement des 25 colonnes,
-des valeurs ou des règles temporelles. Les modèles Ridge/XGBoost et les règles
-sont déjà entraînés/calibrés ; les mentions antérieures décrivent l'état historique.
+des valeurs ou des règles temporelles. À cette date, Ridge/XGBoost et les règles
+étaient entraînés/calibrés ; cet état est historique.
 La base Supabase reste inchangée à ce stade. Le schéma cible ajoute `replay_runs`,
 `predictions` et `alerts`. La migration et le contrat de disponibilité sont
 présentés dans [schema_rejeu.md](schema_rejeu.md).

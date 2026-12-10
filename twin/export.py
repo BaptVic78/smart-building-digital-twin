@@ -6,6 +6,7 @@ import re
 import sqlite3
 import tempfile
 import urllib.error
+from contextlib import closing
 from pathlib import Path
 import urllib.request
 import urllib.parse
@@ -174,21 +175,22 @@ def write_dataset(output, frame, metadata, quality_report):
                 + "\n",
                 encoding="utf-8",
             )
-        with sqlite3.connect(staged / f"{TABLE_NAME}.sqlite") as connection:
-            connection.executescript(database_schema("sqlite"))
-            connection.executemany(
-                f"insert into {TABLE_NAME} ({', '.join(columns)}) values ({', '.join('?' for _ in columns)})",
-                [
-                    tuple(
-                        float(row[column])
-                        if COLUMN_TYPES[column] == "real"
-                        and row[column] in ("Infinity", "-Infinity")
-                        else row[column]
-                        for column in columns
-                    )
-                    for row in rows
-                ],
-            )
+        with closing(sqlite3.connect(staged / f"{TABLE_NAME}.sqlite")) as connection:
+            with connection:
+                connection.executescript(database_schema("sqlite"))
+                connection.executemany(
+                    f"insert into {TABLE_NAME} ({', '.join(columns)}) values ({', '.join('?' for _ in columns)})",
+                    [
+                        tuple(
+                            float(row[column])
+                            if COLUMN_TYPES[column] == "real"
+                            and row[column] in ("Infinity", "-Infinity")
+                            else row[column]
+                            for column in columns
+                        )
+                        for row in rows
+                    ],
+                )
         with (staged / f"{TABLE_NAME}.sql").open("w", encoding="utf-8") as target:
             target.write(
                 "-- Généré par python -m twin prepare. Une seule table, aucun DROP.\n"

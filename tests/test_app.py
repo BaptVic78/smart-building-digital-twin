@@ -22,7 +22,12 @@ class AppTests(unittest.TestCase):
                 default_timeout=30,
             ).run()
             self.assertFalse(app.exception)
-            self.assertIn("Données d’entraînement", [tab.label for tab in app.tabs])
+            tab_labels = [tab.label for tab in app.tabs]
+            self.assertIn("Données d’entraînement", tab_labels)
+            self.assertIn("Prévision", tab_labels)
+            self.assertIn("Alertes", tab_labels)
+            self.assertIn("Recommandations", tab_labels)
+            self.assertIn("Scénarios", tab_labels)
             period = next(
                 box for box in app.sidebar.selectbox if box.label == "Période affichée"
             )

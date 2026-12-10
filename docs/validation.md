@@ -85,13 +85,32 @@ en mémoire, sans création de fichier `.env` ni publication de secret.
 Aucun modèle prédictif ou détecteur n’est entraîné. Les paramètres thermiques et
 l’occupation réelle ne sont pas validés, et la convention opérationnelle des
 intervalles compteur reste à confirmer. Les heures exploitables sont un critère
-de disponibilité, pas une preuve d’absence d’anomalies.
+de disponibilité, pas une preuve d’absence d’anomalies. Ce constat décrit
+l'état au 14 octobre 2026 ; le benchmark et le rejeu ajoutés ensuite sont suivis
+dans [feuille_de_route_soutenance.md](feuille_de_route_soutenance.md).
 
 ## Évolution locale du schéma — 26 octobre 2026
 
 Le dataset local est renommé `measurements`, sans changement des 25 colonnes,
-des valeurs ou des règles temporelles. Les modèles Ridge/XGBoost et les règles
-sont déjà entraînés/calibrés ; les mentions antérieures décrivent l'état historique.
+des valeurs ou des règles temporelles. À cette date, Ridge/XGBoost et les règles
+étaient entraînés/calibrés ; cet état est historique.
 La base Supabase reste inchangée à ce stade. Le schéma cible ajoute `replay_runs`,
 `predictions` et `alerts`. La migration et le contrat de disponibilité sont
 présentés dans [schema_rejeu.md](schema_rejeu.md).
+
+## Fiabilisation du prototype — 10 décembre 2026
+
+Cette mise à jour complète les résultats historiques datés ci-dessus :
+
+- 45 tests passent avec `python -m unittest discover -s tests -v`.
+- `python -m compileall -q twin dashboard app.py tests` et `git diff --check`
+  passent.
+- Deux entraînements complets sur les 17 544 heures locales sélectionnent le
+  même modèle (XGBoost), produisent les mêmes règles et donnent des prédictions
+  et scores Isolation Forest identiques à la tolérance `1e-10`. Les sorties de
+  comparaison ont été isolées dans des répertoires temporaires.
+- Le tableau de bord a été ouvert et ses deux scénarios relancés sans exception.
+
+Ces contrôles établissent la reproductibilité du prototype dans l'environnement
+local testé; ils ne constituent pas une validation sur un bâtiment réel. Aucune
+écriture Supabase n'a été effectuée dans cette phase.

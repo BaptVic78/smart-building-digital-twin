@@ -14,47 +14,25 @@ from sklearn.linear_model import Ridge
 from sklearn.preprocessing import StandardScaler
 from sklearn.pipeline import make_pipeline
 from sklearn.metrics import mean_absolute_error, root_mean_squared_error
+from sklearn.ensemble import IsolationForest
+from lightgbm import LGBMRegressor
 from xgboost import XGBRegressor
+
+from .dataset import FEATURE_COLUMNS
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def prepare_data(dataset_path):
-    """Lire les données et construire les retards avant le filtrage."""
+    """Lire les partitions et les variables historiques déjà exportées."""
     df = pd.read_csv(dataset_path)
     df["timestamp_local"] = pd.to_datetime(df["timestamp_local"])
     df = df.sort_values("timestamp_local").reset_index(drop=True)
-    previous_time = df["timestamp_local"].shift(1)
-    previous_dst_issue = df["dst_time_issue"].shift(1).astype("boolean").fillna(True)
-    valid_previous_hour = (
-        df["timestamp_local"].sub(previous_time).eq(pd.Timedelta(hours=1))
-        & ~df["dst_time_issue"].astype(bool)
-        & ~previous_dst_issue
-    )
 
-    context_lags = {
-        "occupants": "occupants_lag_1h",
-        "indoor_temperature_c": "indoor_temperature_lag_1h_c",
-        "hvac_thermal_energy_kwh": "hvac_thermal_energy_lag_1h_kwh",
-    }
-    for column, lag_column in context_lags.items():
-        df[lag_column] = df[column].shift(1).where(valid_previous_hour)
-    df = df.loc[df["is_training_ready"].eq(True)].copy()
-    training_features = [
-        'hour', 'dayofweek','month', "is_weekend", 
-        "consumption_lag_1h_kwh", 
-        "consumption_lag_24h_kwh",
-        "consumption_lag_168h_kwh",
-        "consumption_mean_24h_kwh",
-        "consumption_mean_168h_kwh",
-        "outdoor_temperature_lag_1h_c",
-        "occupants_lag_1h",
-        "indoor_temperature_lag_1h_c",
-        "hvac_thermal_energy_lag_1h_kwh",
-    ]
-    # Même ensemble d'heures pour les comparaisons avec et sans contexte simulé.
-    model_df = df.dropna(subset=training_features + ["consumption_kwh"]).copy()
-    base_features = [f for f in training_features if f not in context_lags.values()]
+    training_features = FEATURE_COLUMNS.copy()
+    model_df = df.loc[df["is_training_ready"].eq(True)].dropna(
+        subset=training_features + ["consumption_kwh"]
+    ).copy()
 
     X_train = model_df.loc[model_df["training_split"] == "train", training_features].copy()
     X_val = model_df.loc[model_df["training_split"] == "validation", training_features].copy()
@@ -62,7 +40,38 @@ def prepare_data(dataset_path):
     y_train = model_df.loc[X_train.index, "consumption_kwh"].copy()
     y_val = model_df.loc[X_val.index, "consumption_kwh"].copy()
     y_test = model_df.loc[X_test.index, "consumption_kwh"].copy()
-    return {'model_df': model_df, 'training_features': training_features, 'base_features': base_features, 'X_train': X_train, 'X_val': X_val, 'X_test': X_test, 'y_train': y_train, 'y_val': y_val, 'y_test': y_test}
+    return {
+        "model_df": model_df,
+        "training_features": training_features,
+        "base_features": training_features.copy(),
+        "X_train": X_train,
+        "X_val": X_val,
+        "X_test": X_test,
+        "y_train": y_train,
+        "y_val": y_val,
+        "y_test": y_test,
+    }
+
+
+def baseline_predictions(features):
+    """Calculer des prévisions naïves depuis l'historique disponible avant la cible."""
+    return {
+        "Persistance (t-1)": features["consumption_lag_1h_kwh"],
+        "Persistance (t-24)": features["consumption_lag_24h_kwh"],
+        "Moyenne mobile (24 h)": features["consumption_mean_24h_kwh"],
+        "Moyenne mobile (168 h)": features["consumption_mean_168h_kwh"],
+    }
+
+
+def _metric_rows(target, predictions):
+    return [
+        {
+            "modèle": name,
+            "MAE (kWh)": mean_absolute_error(target, prediction),
+            "RMSE (kWh)": root_mean_squared_error(target, prediction),
+        }
+        for name, prediction in predictions.items()
+    ]
 
 
 def train_models(data):
@@ -74,8 +83,16 @@ def train_models(data):
         Ridge(alpha=1.0),
     )
     ridge_model.fit(X_train, y_train)
-    ridge_val_pred = ridge_model.predict(X_val)
-    # Configuration retenue et figée pour la suite de la détection.
+    lightgbm_model = LGBMRegressor(
+        n_estimators=300,
+        max_depth=3,
+        learning_rate=0.05,
+        num_leaves=7,
+        random_state=42,
+        n_jobs=2,
+        verbosity=-1,
+    )
+    lightgbm_model.fit(X_train, y_train)
     xgb_model = XGBRegressor(
         n_estimators=300,
         max_depth=3,
@@ -88,45 +105,63 @@ def train_models(data):
         n_jobs=2,
     )
     xgb_model.fit(X_train, y_train)
-    xgb_val_pred = xgb_model.predict(X_val)
-    validation_predictions = {
-        "Persistance (t-1)": X_val["consumption_lag_1h_kwh"],
-        "Ridge": ridge_val_pred,
-        "XGBoost": xgb_val_pred,
+    models = {
+        "Ridge": ridge_model,
+        "LightGBM": lightgbm_model,
+        "XGBoost": xgb_model,
     }
-
-    validation_results = pd.DataFrame([
-        {
-            "modèle": name,
-            "MAE (kWh)": mean_absolute_error(y_val, prediction),
-            "RMSE (kWh)": root_mean_squared_error(y_val, prediction),
-        }
-        for name, prediction in validation_predictions.items()
-    ]).set_index("modèle").sort_values("MAE (kWh)")
-    return {'ridge_model': ridge_model, 'xgb_model': xgb_model, 'validation_results': validation_results}
+    validation_predictions = baseline_predictions(X_val)
+    validation_predictions.update({
+        name: model.predict(X_val) for name, model in models.items()
+    })
+    validation_results = pd.DataFrame(
+        _metric_rows(y_val, validation_predictions)
+    ).set_index("modèle").sort_values("MAE (kWh)")
+    selected_model_name = validation_results.loc[list(models), "MAE (kWh)"].idxmin()
+    selected_model = models[selected_model_name]
+    train_residuals = pd.DataFrame({
+        "residual_kwh": y_train.to_numpy() - selected_model.predict(X_train)
+    })
+    isolation_forest = IsolationForest(
+        n_estimators=200,
+        contamination="auto",
+        random_state=42,
+    )
+    isolation_forest.fit(train_residuals)
+    return {
+        "ridge_model": ridge_model,
+        "lightgbm_model": lightgbm_model,
+        "xgb_model": xgb_model,
+        "models": models,
+        "selected_model_name": selected_model_name,
+        "selected_model": selected_model,
+        "validation_results": validation_results,
+        "isolation_forest": isolation_forest,
+    }
 
 
 def evaluate_test(data, trained):
-    """Évaluer le modèle choisi sur validation, sans ajustement sur test."""
+    """Comparer sur test après sélection des modèles appris sur validation."""
     X_test, y_test = data["X_test"], data["y_test"]
-    ridge_model, xgb_model = trained["ridge_model"], trained["xgb_model"]
+    models = trained["models"]
     validation_results = trained["validation_results"]
-    models = {"Ridge": ridge_model, "XGBoost": xgb_model}
-    best_model_name = validation_results.loc[list(models), "MAE (kWh)"].idxmin()
-    best_model = models[best_model_name]
-    test_pred = best_model.predict(X_test)
-
-    test_results = pd.DataFrame([
-        {
-            "modèle": name,
-            "MAE (kWh)": mean_absolute_error(y_test, prediction),
-            "RMSE (kWh)": root_mean_squared_error(y_test, prediction),
-        }
-        for name, prediction in {
-            "Persistance (t-1)": X_test["consumption_lag_1h_kwh"],
-            best_model_name: test_pred,
-        }.items()
-    ]).set_index("modèle")
+    selected_model_name = trained["selected_model_name"]
+    test_predictions = baseline_predictions(X_test)
+    test_predictions.update({
+        name: model.predict(X_test) for name, model in models.items()
+    })
+    test_results = pd.DataFrame(
+        _metric_rows(y_test, test_predictions)
+    ).set_index("modèle")
+    test_results["amélioration vs t-1 (%)"] = (
+        100
+        * (
+            test_results.loc["Persistance (t-1)", "MAE (kWh)"]
+            - test_results["MAE (kWh)"]
+        )
+        / test_results.loc["Persistance (t-1)", "MAE (kWh)"]
+    )
+    test_results.attrs["modèle retenu sur validation"] = selected_model_name
     return test_results
 
 
@@ -150,8 +185,8 @@ def calculate_residuals(data, forecast_model):
     return (validation_residuals, residual_summary)
 
 
-def calibrate_alerts(validation_residuals):
-    """Calibrer les deux seuils et comparer les persistances de 1 h et 2 h."""
+def calibrate_alerts(validation_residuals, isolation_forest=None):
+    """Calibrer les détecteurs sur validation et comparer leurs alertes persistantes."""
     lower_quantile = 0.01
     upper_quantile = 0.99
     lower_threshold_kwh = float(validation_residuals["residual_kwh"].quantile(lower_quantile))
@@ -184,6 +219,53 @@ def calibrate_alerts(validation_residuals):
     validation_alerts.loc[validation_alerts["over_2h"], "alert_type"] = "Surconsommation potentielle"
 
     alert_comparison = pd.DataFrame(alert_comparison).set_index("règle")
+    isolation_rule = None
+    if isolation_forest is not None:
+        validation_scores = pd.Series(
+            isolation_forest.score_samples(
+                validation_alerts[["residual_kwh"]].fillna(0)
+            ),
+            index=validation_alerts.index,
+        )
+        validation_alerts["isolation_score"] = validation_scores.where(
+            validation_alerts["residual_kwh"].notna()
+        )
+        isolation_quantile = 0.01
+        isolation_threshold = float(
+            validation_residuals.assign(
+                isolation_score=isolation_forest.score_samples(
+                    validation_residuals[["residual_kwh"]]
+                )
+            )["isolation_score"].quantile(isolation_quantile)
+        )
+        validation_alerts["isolation_outlier_1h"] = (
+            validation_alerts["isolation_score"].notna()
+            & (validation_alerts["isolation_score"] < isolation_threshold)
+        )
+        validation_alerts["isolation_outlier_2h"] = (
+            validation_alerts["isolation_outlier_1h"]
+            & validation_alerts["isolation_outlier_1h"].shift(1, fill_value=False)
+        )
+        starts = validation_alerts["isolation_outlier_2h"] & ~validation_alerts[
+            "isolation_outlier_2h"
+        ].shift(1, fill_value=False)
+        alert_comparison.loc["Isolation Forest (2 h)"] = {
+            "heures en alerte": int(validation_alerts["isolation_outlier_2h"].sum()),
+            "épisodes": int(starts.sum()),
+            "% des heures observées": (
+                100 * validation_alerts["isolation_outlier_2h"].sum()
+                / len(validation_residuals)
+            ),
+        }
+        isolation_rule = {
+            "model_file": "isolation_forest.joblib",
+            "score_comparison": "<",
+            "score_threshold": isolation_threshold,
+            "quantile": isolation_quantile,
+            "training_split": "train",
+            "calibration_split": "validation",
+            "consecutive_hours": 2,
+        }
     alert_rule = {
         "residual_definition": "actual_kwh - predicted_kwh",
         "rules": {
@@ -207,17 +289,18 @@ def calibrate_alerts(validation_residuals):
         "calibration_observations": len(validation_residuals),
         "consecutive_hours": 2,
         "missing_hour_breaks_sequence": True,
-        "forecast_model_file": "xgboost_forecast.joblib",
+        "forecast_model_file": "forecast_model.joblib",
+        "isolation_forest": isolation_rule,
     }
     return (validation_alerts, alert_comparison, alert_rule)
 
 
-def save_artifacts(data, forecast_model, alert_rule, output):
-    """Sauvegarder le XGBoost figé et les règles ; remplace les fichiers existants."""
+def save_artifacts(data, forecast_model, alert_rule, output, isolation_forest=None):
+    """Sauvegarder les modèles sélectionnés, le détecteur et les règles."""
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     train_times = data["model_df"].loc[data["X_train"].index, "timestamp_local"]
-    model_path = output / "xgboost_forecast.joblib"
+    model_path = output / "forecast_model.joblib"
     joblib.dump({
         "model": forecast_model,
         "feature_columns": data["training_features"].copy(),
@@ -225,11 +308,16 @@ def save_artifacts(data, forecast_model, alert_rule, output):
         "training_split": "train",
         "training_start": str(train_times.min()),
         "training_end": str(train_times.max()),
-        "context_is_simulated": True,
+        "context_is_simulated": False,
     }, model_path)
     rule_path = output / "alert_rule.json"
     rule_path.write_text(json.dumps(alert_rule, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return (model_path, rule_path)
+    paths = [model_path, rule_path]
+    if isolation_forest is not None:
+        isolation_path = output / "isolation_forest.joblib"
+        joblib.dump(isolation_forest, isolation_path)
+        paths.append(isolation_path)
+    return tuple(paths)
 
 
 def main():
@@ -243,13 +331,22 @@ def main():
     trained = train_models(data)
     print("Comparaison sur validation :")
     print(trained["validation_results"])
-    residuals, summary = calculate_residuals(data, trained["xgb_model"])
-    alerts, comparison, rule = calibrate_alerts(residuals)
+    print(f"Modèle retenu sur validation : {trained['selected_model_name']}")
+    residuals, summary = calculate_residuals(data, trained["selected_model"])
+    alerts, comparison, rule = calibrate_alerts(
+        residuals, trained["isolation_forest"]
+    )
     print("Résidus de validation :")
     print(summary)
     print("Alertes de validation :")
     print(comparison)
-    paths = save_artifacts(data, trained["xgb_model"], rule, args.output)
+    paths = save_artifacts(
+        data,
+        trained["selected_model"],
+        rule,
+        args.output,
+        trained["isolation_forest"],
+    )
     for path in paths:
         print(f"Sauvegarde : {path}")
     if args.evaluate_test:

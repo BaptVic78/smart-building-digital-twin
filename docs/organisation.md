@@ -10,8 +10,8 @@ smart-building-digital-twin/
 ├── config.json                       sources et paramètres
 ├── requirements.txt                  dépendances actives
 ├── .env.example                      modèle de secrets sans identifiants
-├── twin/                             préparation, simulation, table finale et exports
-├── dashboard/                        lecture des données pour l’interface
+├── twin/                             préparation, entraînement, rejeu, impact et exports
+├── dashboard/                        lecture des données et scénarios de démonstration
 ├── tests/                            vérifications automatisées
 ├── notebooks/
 │   ├── 03_modeles_reference.ipynb     modèles et calibration des alertes
@@ -23,6 +23,12 @@ smart-building-digital-twin/
 │   ├── contexte.md                   cadrage, décisions et historique du projet
 │   ├── methodologie.md               contrat des données et hypothèses
 │   ├── validation.md                 résultats des vérifications
+│   ├── plan_de_test.md               protocoles et critères M1–M5
+│   ├── rapport_de_test.md            mesures, résultats et limites
+│   ├── registre_des_risques.md       risques, contrôles et résiduels
+│   ├── architecture_technique.md    architecture locale du prototype
+│   ├── post_mortem.md                bilan factuel et retour d’équipe à compléter
+│   ├── support_soutenance.md         storyboard et déroulé de démonstration
 │   ├── references/                   documents de référence locaux
 │   └── archives/                     anciens documents et dépendances historiques
 ├── data/                             sources locales, exclues de Git
@@ -100,7 +106,7 @@ avec les CSV par bâtiment dans `mensuel/`. La configuration des futurs diagnost
 pointe vers ce nouveau dossier. Aucun fichier de données n'a été supprimé.
 
 Les chemins du dataset actif et du modèle restent identiques. Les fichiers
-`alert_rule.json` et `xgboost_forecast.joblib` sont des sorties générées locales,
+`alert_rule.json` et `forecast_model.joblib` sont des sorties générées locales,
 exclues de Git. Le plan des notebooks est décrit dans `notebooks/README.md`.
 
 ## État après suppression des sorties facultatives
@@ -114,17 +120,22 @@ les CSV mensuels dans `outputs/selection_batiment/mensuel/`.
 
 ## Extraction de l'entraînement
 
-`twin/training.py` centralise la préparation des variables, Ridge/XGBoost,
-l'évaluation, les résidus et la calibration. Le notebook 03 appelle ces fonctions
-et conserve la visualisation. L'entraînement autonome s'exécute avec
-`python -m twin.training` ; l'évaluation sur test est facultative
-(`--evaluate-test`). Le rejeu sera traité séparément.
+`twin/training.py` centralise la préparation des variables, les baselines,
+Ridge/LightGBM/XGBoost, l'évaluation, les résidus et la calibration.
+`twin/replay.py` réalise le rejeu causal local et les injections de scénarios.
+`twin/recommendations.py` associe des vérifications prudentes aux alertes;
+`twin/impact.py` compare les effets simulés d'une adaptation HVAC.
+Le notebook 03 appelle les fonctions d'entraînement et conserve la visualisation.
+L'entraînement autonome s'exécute avec `python -m twin.training` ; l'évaluation
+sur test est facultative (`--evaluate-test`). Le rejeu écrit des résultats locaux
+et n'effectue aucun accès à Supabase. L'action simulée dans `twin/impact.py`
+n'est pas déclenchée automatiquement par une alerte.
 
 ## Évolution locale du schéma — 26 octobre 2026
 
 Le dataset local est renommé `measurements`, sans changement des 25 colonnes,
-des valeurs ou des règles temporelles. Les modèles Ridge/XGBoost et les règles
-sont déjà entraînés/calibrés ; les mentions antérieures décrivent l'état historique.
+des valeurs ou des règles temporelles. À cette date, Ridge/XGBoost et les règles
+étaient entraînés/calibrés ; cet état est historique.
 La base Supabase reste inchangée à ce stade. Le schéma cible ajoute `replay_runs`,
 `predictions` et `alerts`. La procédure de transition et le contrat de disponibilité sont
 présentés dans [schema_rejeu.md](schema_rejeu.md).
