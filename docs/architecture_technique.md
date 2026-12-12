@@ -1,119 +1,107 @@
 # Architecture technique du prototype
 
-État : 10 décembre 2026. Cette architecture décrit le démonstrateur livré,
-pas une architecture IoT ou cloud de production.
-Responsables prévus dans la feuille de route : Kamil BENJELLOUN et Yvan Bonival
-FEUGANG KATCHESSIPO.
+État : 12 décembre 2026. Le dépôt décrit un prototype Streamlit local, pas une
+architecture IoT, GTB ou cloud de production. Les mesures historiques et les
+hypothèses simulées sont distinguées dans l'interface et dans les données.
 
-## Vue d’ensemble
+## Chaîne de traitement
 
 ```text
-BDG2 + configuration
-        │
-        ▼
-twin.prepare ──► exports locaux + métadonnées + manifeste
-        │
-        ├──► twin.training ──► modèle + seuils + Isolation Forest
-        │                           │
-        └──► dashboard.data         ▼
-                              twin.replay (heure par heure)
-                                  │
-                        prévision avant révélation
-                                  │
-                 résidu = observé − prédit, après révélation
-                                  │
-                    alerte persistante + recommandation
-                                  │
-                 traces locales ─► dashboard Streamlit
-
-Vague de chaleur simulée ─► twin.impact ─► comparaison confort/énergie/coût
+BDG2 (CSV) ou dump PostgreSQL fourni
+              │
+              ▼
+       python -m twin prepare
+              │
+              ▼
+      exports locaux ignorés par Git
+         ┌────┴───────────────┐
+         ▼                    ▼
+ twin.training           twin.reference
+benchmark prévision      surveillance opérateur
+XGBoost retenu           LightGBM calendrier/météo H-1
+(validation)             train + seuil validation
+         └─────────┬──────────┘
+                   ▼
+       app.py / dashboard.operator
+                   │
+    tic : prévoir → révéler → évaluer
+                   │
+      alerte prudente et graphe local
 ```
 
-## Sources et dataset
-
-- Source principale : données horaires BDG2 du bâtiment de bureaux
-  `Hog_office_Miriam`, 2016–2017.
-- Dataset final : table `measurements`, 17 544 lignes et 25 colonnes.
-- Les exports sont générés sous `outputs/dataset/`. Un manifeste SHA-256
-  contrôle l’intégrité des exports et métadonnées.
-- Électricité et météo sont issues des historiques; occupation, température
-  intérieure et énergie thermique HVAC sont simulées. `anomaly_label` reste NULL.
-- Horodatages conservés en heure locale naïve US/Central; les événements DST
-  affectés sont signalés et exclus des fenêtres de prédiction concernées.
-
-La préparation et les règles de temps sont détaillées dans
+La préparation et les chemins d'entrée sont décrits dans le [README](../README.md).
+Les contrats de données et les règles temporelles sont dans
 [methodologie.md](methodologie.md).
 
-## Prévision et détection
+## Données et causalité
 
-Le contrat d’entraînement utilise dix variables :
+- Source : historiques horaires BDG2 de 2016-2017, préparés en table locale
+  `measurements`. Les CSV et exports sont locaux et non versionnés.
+- Les variables calendaires décrivent l'heure cible. Le benchmark adaptatif peut
+  utiliser les lags et moyennes de consommation strictement antérieurs.
+- La référence de surveillance indépendante utilise le calendrier et la météo
+  H-1 disponible avant la cible; elle n'utilise ni lags de consommation, ni
+  l'injection simulée, ni une valeur future.
+- À chaque tic du rejeu, la référence est calculée avant de révéler la mesure.
+  L'injection HVAC éventuelle s'applique ensuite à la copie en mémoire, puis
+  le résidu et le moniteur sont actualisés.
+- Les trous et les heures DST ambiguës affectent les variables et interrompent
+  les séquences d'alerte; aucune valeur future ne sert à compléter l'heure.
+- L'occupation et les variables thermiques calculées sont des simulations, pas
+  des mesures réelles du bâtiment. `anomaly_label` est inconnu (NULL).
 
-`hour`, `dayofweek`, `month`, `is_weekend`,
-`consumption_lag_1h_kwh`, `consumption_lag_24h_kwh`,
-`consumption_lag_168h_kwh`, `consumption_mean_24h_kwh`,
-`consumption_mean_168h_kwh`, `outdoor_temperature_lag_1h_c`.
+## Modèles et surveillance
 
-Les modèles Ridge, LightGBM et XGBoost sont comparés aux baselines de
-persistance et de moyennes mobiles. Les partitions sont chronologiques :
-train 2016, validation janvier–juin 2017, test juillet–décembre 2017.
-Le modèle appris est sélectionné sur MAE de validation seulement.
+`twin.training` compare des baselines, Ridge, LightGBM et XGBoost avec des
+partitions temporelles : train 2016, validation janvier-juin 2017, test
+juillet-décembre 2017. Le modèle de benchmark est choisi selon la validation;
+les résultats XGBoost rapportés dans les documents sont des métriques de ce
+benchmark indépendant.
 
-Le résidu est `actual_kwh - predicted_kwh`. Les seuils de résidus sont calibrés
-aux quantiles 1 % et 99 % sur validation, et requièrent deux heures
-consécutives du même côté. Les trous horaires interrompent les alertes.
-Isolation Forest est entraîné sur train et calibré sur validation.
+`twin.reference` ajuste une référence LightGBM non adaptative sur train avec
+calendrier et température extérieure H-1, puis calibre le seuil positif sur
+les résidus de validation. Le test reste réservé à l'évaluation. Le moniteur
+exige deux heures consécutives au-dessus du seuil; une lacune casse la séquence.
+Calibration ou données absentes rendent la surveillance indisponible ou
+insuffisante, jamais « normale ». Une alerte demande une vérification humaine;
+elle ne pose pas de diagnostic et ne déclenche aucune commande.
 
-## Rejeu et recommandations
+Les règles complètes et les résultats de rejeu figurent dans
+[surveillance_operateur.md](surveillance_operateur.md). Les résultats historiques
+du benchmark antérieur sont gardés dans le [rapport de test](rapport_de_test.md)
+et identifiés comme tels.
 
-`twin.replay` avance heure par heure : il construit les features disponibles,
-produit la prévision, révèle ensuite la cible simulée/observée et met à jour
-l’historique. Les injections portent sur une copie et sont limitées à la
-partition test. Les scénarios sont la surconsommation HVAC et la vague de
-chaleur.
+## Rejeu et périmètre fonctionnel
 
-`twin.recommendations` associe à une alerte persistante une action de
-vérification, son motif, un niveau de signal et ses limites. Température
-intérieure et occupation restent identifiées comme simulées. Aucune commande
-automatique n’est envoyée.
+La vue Pilotage rejoue les exports horaires locaux et affiche la consommation
+révélée, la référence attendue, leur écart, la température extérieure et le
+statut du moniteur. L'horizon graphique est 24 h, 7, 30 ou 90 jours; la borne
+est l'heure effectivement rejouée. Le changement de fenêtre ne déplace pas le
+curseur. Le rafraîchissement de l'horloge s'effectue dans un fragment Streamlit.
 
-`twin.impact` compare un scénario chaleur avec/sans changement hypothétique de
-consigne, en utilisant le modèle thermique monozone. COP, tarif et paramètres
-thermiques sont des hypothèses; énergie électrique et coût sont des estimations.
-Le détecteur ne déclenche pas l’action de cette simulation.
+La seule injection de la vue est **Surconsommation HVAC** : ajout simulé de
+1 à 10 kWh à la consommation électrique totale par heure, 8 par défaut, pendant
+24 heures au plus. Le taux peut changer pour l'heure suivante non traitée et
+la séquence peut être arrêtée séparément du rejeu. Les données sources restent
+intactes; aucune sous-mesure CVC ni action sur l'installation n'est simulée.
 
-Les schémas de persistance prévus et les limites sont décrits dans
-[schema_rejeu.md](schema_rejeu.md); les traces locales ne sont pas écrites dans
-les tables Supabase.
+`twin.impact` conserve des calculs thermiques génériques et leurs résultats
+historiques, mais ce parcours n'est pas proposé comme scénario du dashboard ni
+comme diagnostic opérationnel.
 
-## Interface et exécution
+## Dépendances et exécution
 
-`app.py` orchestre Streamlit; `dashboard.data` valide et charge les exports
-locaux; `dashboard.scenarios` lit et produit les traces de démonstration.
-L’interface inclut historique, simulation, qualité, prévision, alertes,
-recommandations, scénarios et données d’entraînement. Le suivi opérationnel
-affiche des historiques, pas un flux direct.
-
-Commandes principales :
+Les exports et modèles sont générés sous `outputs/`, ignoré par Git. Après
+préparation des CSV ou du dump, les commandes reproductibles sont :
 
 ```bash
-python -m twin prepare --from-dump data/imports/supabase/donnees.sql
+python -m twin prepare
+python -m twin load --dry-run
 python -m twin.training
+python -m twin.reference
+python -m unittest discover -s tests -v
 python -m streamlit run app.py
 ```
 
-La génération d’exports peut aussi utiliser les CSV BDG2 configurés. Les
-résultats de modèles et de scénarios sont locaux et exclus de Git. Aucun service
-MQTT, capteur live, BIM 3D ou déploiement cloud n’est implémenté dans ce MVP.
-
-## Limites d’exploitation
-
-- Pas de vérité terrain réelle pour des pannes ou anomalies.
-- Un seul bâtiment et une période d’historique limitée.
-- Aucune calibration des paramètres thermiques ou de l’occupation sur le site.
-- Aucun connecteur temps réel, commande HVAC ou déploiement en production.
-- La reproductibilité a été vérifiée dans l’environnement local Python 3.13.14;
-  Python 3.12 reste à certifier.
-
-Pour la traçabilité des résultats et les cas négatifs, consulter le
-[rapport de test](rapport_de_test.md) et le
-[registre des risques](registre_des_risques.md).
+Aucun service MQTT, capteur live, écriture Supabase, BIM 3D ou déploiement cloud
+n'est fourni. Le schéma SQL décrit un contrat futur, pas une connexion active.

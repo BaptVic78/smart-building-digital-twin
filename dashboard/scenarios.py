@@ -7,7 +7,6 @@ import joblib
 import pandas as pd
 
 from dashboard.data import DashboardData, ROOT
-from twin.impact import compare_heatwave_impact
 from twin.replay import DEFAULT_END, DEFAULT_START, replay, scenario_metrics
 
 SCENARIO_START = pd.Timestamp("2017-08-15 08:00:00")
@@ -25,19 +24,12 @@ def _scenario_definition(name):
             "end": str(scenario_end),
             "additional_kwh": 8.0,
         }
-    if name == "heatwave":
-        return {
-            "name": name,
-            "start": str(SCENARIO_START),
-            "end": str(scenario_end),
-            "additional_kwh": 4.0,
-            "temperature_delta_c": 8.0,
-        }
     raise ValueError(f"Scénario de démonstration inconnu : {name}")
 
 
 def run_demo_scenario(data: DashboardData, name, project_root=ROOT):
     """Calculer puis enregistrer un scénario reproductible sans accès distant."""
+    scenario = _scenario_definition(name)
     project_root = Path(project_root)
     model_path = project_root / "outputs/models/forecast_model.joblib"
     rule_path = project_root / "outputs/models/alert_rule.json"
@@ -54,7 +46,6 @@ def run_demo_scenario(data: DashboardData, name, project_root=ROOT):
         isolation_path = model_path.with_name(isolation_rule["model_file"])
         isolation_forest = joblib.load(isolation_path)
 
-    scenario = _scenario_definition(name)
     results = replay(
         data.measurements,
         artifact["model"],
@@ -73,37 +64,17 @@ def run_demo_scenario(data: DashboardData, name, project_root=ROOT):
         encoding="utf-8",
     )
 
-    if name == "heatwave":
-        thermal_parameters = data.metadata["simulation"]["parameters"]["config"][
-            "thermal"
-        ]
-        impact_hourly, impact_metrics = compare_heatwave_impact(
-            data.measurements,
-            SCENARIO_START,
-            SCENARIO_DURATION_HOURS,
-            scenario["temperature_delta_c"],
-            thermal_parameters,
-        )
-        impact_hourly.to_csv(output / "heatwave_impact.csv")
-        (output / "heatwave_impact.json").write_text(
-            json.dumps(impact_metrics, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-
     return results, metrics
 
 
 def load_saved_scenario(name, project_root=ROOT):
     """Lire les traces locales du scénario; signaler les sorties incomplètes."""
+    if name != "hvac_overconsumption":
+        raise ValueError(f"Scénario de démonstration inconnu : {name}")
     output = Path(project_root) / "outputs/replays"
     predictions_path = output / f"{name}_predictions.csv"
     metrics_path = output / f"{name}_metrics.json"
     required = [predictions_path, metrics_path]
-    if name == "heatwave":
-        required.extend([
-            output / "heatwave_impact.csv",
-            output / "heatwave_impact.json",
-        ])
     if not any(path.exists() for path in required):
         return None
     missing = [path for path in required if not path.is_file()]
@@ -133,16 +104,4 @@ def load_saved_scenario(name, project_root=ROOT):
             "Colonnes absentes : " + ", ".join(sorted(missing_columns))
         )
     metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
-    impact = None
-    if name == "heatwave":
-        impact_hourly = pd.read_csv(
-            output / "heatwave_impact.csv", index_col=0, parse_dates=[0]
-        )
-        impact_hourly.index.name = "timestamp_local"
-        impact = {
-            "hourly": impact_hourly,
-            "metrics": json.loads(
-                (output / "heatwave_impact.json").read_text(encoding="utf-8")
-            ),
-        }
-    return {"predictions": predictions, "metrics": metrics, "impact": impact}
+    return {"predictions": predictions, "metrics": metrics}

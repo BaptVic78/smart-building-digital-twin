@@ -1,9 +1,13 @@
 # Feuille de route pour la soutenance finale
 
-Dernière mise à jour : 10 décembre 2026.
+Dernière mise à jour : 12 décembre 2026.
 
 Ce document transforme les exigences du portfolio PFE, les jalons précédents
 et les remarques des jurys en une liste ordonnée de travaux.
+
+## État logiciel courant — 12 décembre 2026
+
+La première roadmap ci-dessous conserve l'historique des exigences et preuves établies le 10 décembre. Le périmètre courant du dashboard a depuis été resserré : un seul parcours de rejeu et une seule injection simulée HVAC. Le benchmark adaptatif XGBoost et la référence de surveillance LightGBM sont deux évaluations distinctes; la vue gestionnaire n'affiche que la référence. Il n'y a pas de capteur connecté ni de diagnostic de panne. Suivre le [README](../README.md), le [plan de test](plan_de_test.md), le [rapport actuel et historique](rapport_de_test.md) et la [documentation opérateur](surveillance_operateur.md) pour le produit livré.
 
 ## Avancement de l'exécution
 
@@ -442,30 +446,27 @@ avec les résultats HVAC et chaleur actuels sans exception. Les scénarios et le
 données thermiques restent simulés; ce jalon ne valide ni le modèle sur un
 bâtiment réel ni la détection d'une panne réelle.
 
-### P1.4 — Préparer deux cas de démonstration — intégrés, répétition à faire
+### P1.4 — Démonstration HVAC unique — périmètre courant
 
-Les deux parcours se lancent depuis l'onglet Scénarios. Préparer les artefacts
-locaux avec `python -m twin.training` avant la démonstration.
+Le storyboard courant n'utilise que le parcours de rejeu horaire de la vue
+Pilotage. Générer au préalable les exports et les deux modèles locaux avec
+`python -m twin.training` puis `python -m twin.reference`.
 
-Cas A — surconsommation HVAC :
+1. Démarrer une période historique couverte et montrer les quatre KPI ainsi
+   que le statut de surveillance.
+2. Ajouter l'injection **Surconsommation HVAC**; choisir une amplitude, puis
+   la modifier à une heure ultérieure pour montrer que seules les heures
+   futures du rejeu changent.
+3. Montrer une alerte persistante et « Pourquoi ? » si elle survient. Expliquer
+   l'écart mesuré/référence, le seuil et les vérifications humaines proposées.
+4. Arrêter le scénario sans arrêter le rejeu; montrer que les heures passées
+   restent et que l'injection future cesse.
+5. Rappeler que l'ajout est simulé sur la consommation totale, sans sous-compteur
+   CVC, diagnostic ni commande de bâtiment.
 
-1. démarrer sur une période normale ;
-2. injecter une surconsommation ;
-3. afficher la consommation prévue ;
-4. afficher le résidu ;
-5. afficher l'alerte ;
-6. proposer une inspection HVAC ;
-7. expliquer qu'une donnée réelle serait nécessaire pour confirmer la cause.
-
-Cas B — vague de chaleur :
-
-1. injecter une hausse thermique ;
-2. distinguer la hausse prévue ;
-3. montrer la consommation HVAC ;
-4. montrer le confort ou son dépassement ;
-5. proposer une adaptation ;
-6. comparer avec une stratégie sans adaptation.
-
+Les chiffres des deux démos antérieures, dont le cas chaleur, sont gardés comme
+historique d'évaluation dans `rapport_de_test.md`; ils ne décrivent plus les
+parcours actuels du produit.
 ## Étape 6 — Fiabiliser avant la soutenance : vérifications réalisées le 10 décembre 2026
 
 ### P0.13 — Réserver une marge de fiabilisation — revue terminée

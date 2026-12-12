@@ -1,83 +1,81 @@
 # Plan de test du prototype
 
-Version de travail : 10 décembre 2026. Ce plan fixe le périmètre et les
-protocoles de vérification du MVP. Les résultats effectivement observés sont
-consignés dans le [rapport de test](rapport_de_test.md).
-Responsable prévu dans la feuille de route : Victor ROULEAU.
+Version : 12 décembre 2026. Ce plan décrit le périmètre courant du MVP. Les
+résultats exécutés sont consignés dans le [rapport de test](rapport_de_test.md).
 
 ## Objectif et périmètre
 
-Vérifier la chaîne locale de données, prévision, détection, recommandation et
-présentation, sans prétendre certifier une détection de panne réelle ni des
-économies sur un bâtiment instrumenté.
+Vérifier la chaîne locale de données, le benchmark de prévision, la référence de
+surveillance, le rejeu causal, l'unique injection HVAC et le parcours Streamlit.
+Ces vérifications ne certifient ni une détection de panne réelle, ni des
+économies, ni un bâtiment instrumenté.
 
-M1 à M5 désignent ici les jalons de la feuille de route :
-
-| Jalon | Exigence vérifiée |
+| Jalon | Exigence |
 |---|---|
-| M1 | Données traçables, complètes selon le contrat et reproductibles |
-| M2 | Rejeu causal et scénarios injectés reproductibles |
-| M3 | Prévision horaire et détection sur résidus évaluées séparément |
-| M4 | Recommandation explicable, prudente et sans action automatique |
-| M5 | Dashboard local utilisable et distinction réelle/simulé visible |
+| M1 | Données locales traçables, contrat et préparation reproductibles |
+| M2 | Rejeu horaire causal; injection HVAC en mémoire, sans altérer la source |
+| M3 | Benchmark XGBoost séparé de la référence LightGBM de surveillance |
+| M4 | Signal expliqué et recommandation prudente, sans diagnostic ni action automatique |
+| M5 | Dashboard local utilisable; historique et simulations identifiés |
 
-## Environnement et données d’essai
+## Environnement et données d'essai
 
-- Environnement testé : Windows, Python 3.13.14, dépendances épinglées dans
-  `requirements.txt`.
-- Python 3.12 est la version recommandée par le README, mais n’a pas été
-  certifiée dans cet environnement.
-- Dataset : `Hog_office_Miriam`, 17 544 intervalles horaires sur 2016–2017,
-  25 colonnes. Les exports complets et modèles sont locaux et exclus de Git.
-- Électricité et météo : historiques BDG2. Occupation, température intérieure
-  et énergie thermique HVAC : simulées. `anomaly_label` reste NULL.
-- Séparation temporelle : train 2016, validation janvier–juin 2017, test
-  juillet–décembre 2017.
-- Aucun accès réseau ou chargement Supabase n’est requis pour les tests locaux.
+- Dépendances fixées dans `requirements.txt`; Python 3.12 est la version
+  d'installation documentée. Relever la version effectivement testée.
+- Les tests unitaires s'appuient sur des fixtures synthétiques et ne nécessitent
+  pas le dataset complet ni Supabase.
+- L'entraînement et le dashboard utilisent les exports locaux issus de BDG2 ou
+  d'un dump PostgreSQL fourni. Les CSV, exports et modèles ne sont pas versionnés.
+- Les mesures de consommation et la météo sont historiques. Les champs thermiques
+  et l'occupation simulés sont signalés; les annotations d'anomalie sont inconnues.
+- Partitions chronologiques : train 2016, validation janvier-juin 2017, test
+  juillet-décembre 2017. La calibration ne consulte pas test.
 
-## Critères et protocoles
+## Protocoles et critères
 
-| ID | Jalon | Protocole | Critère d’acceptation | Interprétation |
-|---|---|---|---|---|
-| T-01 | M1 | Régénérer les exports et contrôler les comptes, le manifeste, les doublons et les partitions | 17 544 heures, aucune clé bâtiment/heure dupliquée, manifestes cohérents, annotations inconnues conservées | La préparation est reproductible pour la source disponible |
-| T-02 | M1/M3 | Modifier une cible ou une valeur météo future puis recalculer les entrées antérieures | Les variables antérieures à la cible restent inchangées | Contrôle de causalité, pas preuve de qualité prédictive |
-| T-03 | M2 | Lancer plusieurs fois une injection déterministe sur une copie de l’historique | Même trace et mêmes métriques; source non modifiée | Le rejeu est reproductible |
-| T-04 | M2/M3 | Vérifier l’ordre de chaque pas : calcul de la prévision, révélation de la cible, mise à jour de l’historique | La cible et les observations futures ne sont pas disponibles pour la prévision courante | Pas de fuite temporelle dans le rejeu testé |
-| T-05 | M2/M3 | Injecter un trou horaire ou une heure DST invalide | Prévision suspendue et séquence de persistance d’alerte interrompue | Les données manquantes ne créent pas une fausse continuité |
-| T-06 | M3 | Entraîner sur train, choisir le modèle sur validation, évaluer sur le test réservé | Rapporter MAE/RMSE et les comparer aux mêmes heures des baselines; ne pas régler sur test | Aucun seuil de performance universelle n’a été défini |
-| T-07 | M3 | Calibrer les seuils et Isolation Forest | Seuls train et validation servent à l’entraînement/calibration; deux heures consécutives pour l’alerte persistante | Toute performance de détection est limitée aux scénarios étiquetés artificiellement |
-| T-08 | M2/M3 | Rejouer HVAC (+8 kWh/h pendant 24 h), puis vague de chaleur (+8 °C et +4 kWh/h pendant 24 h) | Traces déterministes; précision, rappel, délai et alertes hors injection consignés | Une détection manquée est un résultat à rapporter, pas un test à masquer |
-| T-09 | M4 | Produire une alerte persistante et inspecter l’action, le motif, le contexte et la limite | Action de vérification présente; contexte simulé étiqueté; aucune panne affirmée; aucune commande automatique | Aide à la décision seulement |
-| T-10 | M4 | Comparer vague de chaleur avec/sans action hypothétique | Afficher confort, énergie, coût, plage et hypothèses; indiquer si l’action n’est pas déclenchée par le détecteur | Résultat de simulation, non économie réelle |
-| T-11 | M5 | Ouvrir Streamlit sans résultats de rejeu, puis avec les sorties actuelles; lancer les deux boutons | Aucun plantage; onglets visibles; sorties locales lisibles; erreur explicite pour les sorties obsolètes/incomplètes | Démonstrateur local, non flux temps réel |
-| T-12 | Tous | Exécuter la suite automatisée, la compilation et les contrôles de dépendances | Tests réussis, code compilable, aucun conflit de dépendance | État vérifié uniquement sur l’environnement testé |
+| ID | Protocole | Critère | Limite d'interprétation |
+|---|---|---|---|
+| T-01 | Préparer exports; vérifier manifeste, comptes, partitions et doublons | Contrat attendu, clés bâtiment/heure uniques, manifeste cohérent | Reproductibilité pour les sources disponibles seulement |
+| T-02 | Modifier une cible ou une météo future puis recalculer les entrées passées | Les entrées de l'heure passée ne changent pas | Contrôle de fuite, pas mesure de qualité prédictive |
+| T-03 | Rejouer des heures dans l'ordre; prévoir avant de révéler mesure et injection | La cible et le futur sont invisibles à la prévision courante | Pas de validation physique du bâtiment |
+| T-04 | Injecter une lacune ou une heure DST invalide | Pas de prévision/alerte inventée; la lacune casse la persistance | Une absence n'indique pas une consommation normale |
+| T-05 | Comparer baselines, Ridge, LightGBM et XGBoost; sélectionner sur validation | Rapporter MAE/RMSE sur test réservé, sans ajustement sur test | Résultat propre à ce jeu et à cette période |
+| T-06 | Générer la référence de surveillance | LightGBM calé sur calendrier et météo H-1 sur train; seuil positif calibré sur validation | Référence distincte du benchmark XGBoost |
+| T-07 | Injecter une heure haute, deux heures consécutives, retour sous seuil et données absentes | Veille, alerte, clôture, état insuffisant selon données; pas de double comptage | Les heures historiques non annotées ne mesurent pas un taux de faux positifs |
+| T-08 | Changer l'injection HVAC de +4 à +6 kWh/h, en marche et en pause; arrêter puis relancer | Changement uniquement à partir de la prochaine heure non jouée; durée/historique conservés | Ajout simulé à la consommation totale, pas mesure HVAC |
+| T-09 | Parcourir le graphique 24 h/7/30/90 jours pendant le rejeu et en pause | Pas de futur, pas de réinitialisation du curseur, priorité aux heures rejouées | Historique borné par les données réellement disponibles |
+| T-10 | Tester AppTest/Streamlit : état normal, signal, données absentes, arrêt et reprise | Aucun crash; réglages et statuts explicites; défauts de modèle signalés | Démonstrateur local sans capteurs connectés |
+| T-11 | Suite complète, `pip check`, compilation et `git diff --check` | Résultats consignés avec version Python et blocages | L'état testé est celui de la révision mentionnée dans le rapport |
+
+La vague de chaleur n'est plus une démo de l'application ni un scénario du rejeu
+CLI. Les calculs thermiques génériques conservés dans `twin.impact` et leurs
+résultats historiques ne sont pas une fonctionnalité opérateur courante.
 
 ## Commandes de vérification
 
-Depuis la racine du dépôt, après préparation des exports :
+Depuis la racine, après préparation des sources locales :
 
 ```bash
-python -m twin.training --evaluate-test
-python -m twin.replay --scenario hvac_overconsumption
-python -m twin.replay --scenario heatwave --duration-hours 24
-python -m twin.impact
+python -m twin prepare
+python -m twin load --dry-run
+python -m twin.training
+python -m twin.reference
 python -m unittest discover -s tests -v
+python -m pip check
 python -m compileall -q twin dashboard app.py tests
-git diff --check
+python -m streamlit run app.py
 ```
 
-Pour la démonstration graphique, lancer `python -m streamlit run app.py`, puis
-choisir le scénario à afficher avant d’utiliser son bouton dans l’onglet
-« Scénarios ».
+`python -m twin.training --evaluate-test` est réservé au rapport final, une fois
+le choix du modèle terminé sur validation. Les tests ne se connectent pas à
+Supabase et le `--dry-run` du chargeur ne réalise aucune écriture distante.
 
 ## Règles de décision
 
-- Un test logiciel réussi valide uniquement le comportement testé sur son jeu
-  d’entrée ; il ne valide pas la physique du bâtiment.
-- Le test final est rapporté après sélection sur validation, sans ajustement
-  des paramètres sur ses résultats.
-- Aucun objectif de précision/rappel n’a été préalablement défini pour les
-  anomalies réelles. Les mesures sur scénarios artificiels ne sont donc pas un
-  critère de certification.
-- Tout cas non détecté, faux signal, sortie obsolète ou échec d’environnement
-  doit figurer dans le rapport plutôt que d’être supprimé.
+- Une mesure hors injection connue n'est pas un faux positif confirmé tant que
+  des événements réels ne sont pas annotés par le métier.
+- Une alerte statistique signifie « à vérifier », pas une panne ou un diagnostic.
+- Les paramètres de référence et seuils ne sont pas ajustés sur les fenêtres
+  de test après lecture de leurs résultats.
+- Tout cas non détecté, lacune, erreur de modèle ou échec d'environnement est
+  conservé dans le rapport plutôt que masqué.

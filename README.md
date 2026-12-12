@@ -10,8 +10,7 @@ La consommation et la météo proviennent des historiques BDG2. L’occupation, 
 température intérieure et l’énergie thermique HVAC sont simulées et signalées
 comme telles. Le benchmark et l’entraînement à une heure sont centralisés dans
 `twin/training.py` (le notebook `notebooks/03_modeles_reference.ipynb` conserve
-les visualisations). Les seuils sont calibrés sur validation; le rejeu causal,
-les recommandations et deux scénarios locaux sont disponibles dans le dashboard.
+les visualisations). Le dashboard propose le rejeu horaire et la démo de surconsommation HVAC.
 Il n’y a ni flux temps réel ni commande de bâtiment.
 
 Le prototype vise l'aide à la décision d'un responsable d'exploitation de
@@ -40,6 +39,14 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
+Sous Windows PowerShell :
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+```
+
 ## 2. Générer la base finale
 
 Deux sources sont possibles. Une seule des deux commandes `prepare` est nécessaire.
@@ -61,6 +68,23 @@ retraitée depuis l’original et le contexte simulé est régénéré selon `co
 Les tables `auth` et `storage` ne sont pas importées. `structure.sql` n’est pas requis.
 
 ### Depuis les trois CSV BDG2
+
+Sous Windows PowerShell, si ces CSV ne sont pas déjà présents :
+
+```powershell
+$env:GIT_LFS_SKIP_SMUDGE = "1"
+git clone --depth 1 https://github.com/buds-lab/building-data-genome-project-2.git ..\bdg2-source
+Remove-Item Env:GIT_LFS_SKIP_SMUDGE
+git -C ..\bdg2-source lfs install --local
+git -C ..\bdg2-source lfs pull --include="data/metadata/metadata.csv,data/meters/raw/electricity.csv,data/weather/weather.csv" --exclude=""
+New-Item -ItemType Directory -Force data\metadata,data\meters\raw,data\weather
+Copy-Item ..\bdg2-source\data\metadata\metadata.csv data\metadata\
+Copy-Item ..\bdg2-source\data\meters\raw\electricity.csv data\meters\raw\
+Copy-Item ..\bdg2-source\data\weather\weather.csv data\weather\
+```
+
+Le clone BDG2 reste dans le dossier frère `..\bdg2-source`; il n'est pas
+versionné avec ce projet.
 
 Si `data/metadata/metadata.csv`, `data/meters/raw/electricity.csv` et
 `data/weather/weather.csv` sont déjà présents :
@@ -173,24 +197,44 @@ Le pas est une heure **nominale locale US/Central**. La disponibilité effective
 du relevé précédent et la convention début/fin de l’intervalle compteur restent
 à confirmer avant un branchement temps réel.
 
-## 5. Ouvrir le tableau de bord
+## 5. Préparer les modèles et ouvrir le tableau de bord
 
-```bash
-python -m streamlit run app.py
+Depuis un clone neuf, après avoir préparé les sources indiquées dans la section 2,
+générer les exports et les modèles locaux dans cet ordre :
+
+```powershell
+python -m twin prepare
+python -m twin load --dry-run
+python -m twin.training
+python -m twin.reference
 ```
 
-Ouvrir [http://localhost:8501](http://localhost:8501). Le dashboard lit la table
-unique locale : historique, contexte simulé, qualité, prévision, alertes,
-recommandations et scénarios. Le filtre de période et le téléchargement CSV
-restent disponibles. Pour générer les modèles une première fois, lancer
-`python -m twin prepare`, puis `python -m twin.training`, et exécuter les
-démonstrations déterministes dans l’onglet « Scénarios ». Les sorties restent
-locales dans `outputs/replays/`.
-Après une nouvelle préparation, utiliser « Actualiser les exports ».
+`twin.training` compare les baselines, Ridge, LightGBM et XGBoost sur les
+partitions chronologiques, puis sélectionne le modèle appris selon la validation.
+Ce benchmark de prévision est distinct de la référence d'alerte de la vue Pilotage.
+`twin.reference` entraîne un LightGBM calendrier/météo H-1 sans historique de
+consommation sur `train` et calibre son seuil sur `validation`. Le rejeu surveillé
+requiert `outputs/models/reference_model.joblib` et
+`outputs/models/reference_alert_rule.json`.
 
-L’écran de suivi montre les derniers historiques exportés ; aucun flux temps
-réel n’est connecté. Les températures intérieures, l’occupation et le HVAC sont
-des hypothèses de démonstration non calibrées sur le bâtiment réel.
+Si la source est un dump PostgreSQL, remplacer `python -m twin prepare` par
+`python -m twin prepare --from-dump data/imports/supabase/donnees.sql`.
+
+Lancer `python -m streamlit run app.py` et ouvrir
+[http://localhost:8501](http://localhost:8501). Choisir une date et une heure,
+puis cliquer sur **Lancer**. Le panneau latéral propose une seule injection HVAC
+simulée, de **1 à 10 kWh par heure** (8 par défaut), modifiable pendant le rejeu
+pour la prochaine heure non traitée. Le statut distingue le réglage de l'injection
+active; le bouton d'arrêt du scénario laisse le rejeu continuer. Pause/reprise
+conserve le curseur et l'historique.
+
+Le tableau rejoue des mesures historiques locales; aucun capteur ou connecteur
+GTB n'est actif. L'injection est appliquée en mémoire et ne modifie pas les
+exports sources. La consommation supplémentaire est une hypothèse totale de type
+CVC, sans sous-compteur ni diagnostic d'équipement. La référence de surveillance
+est affichée à l'écran; la prévision XGBoost et les métriques du benchmark restent
+hors de ce parcours opérateur. Les règles, résultats réservés et limites sont
+présentés dans [docs/surveillance_operateur.md](docs/surveillance_operateur.md).
 
 ## 6. Installer la base Supabase et charger les données
 
@@ -287,45 +331,46 @@ dans `twin/dump.py`, la préparation dans `twin/pipeline.py` et les exports dans
 
 ## Entraînement et calibration
 
-Les calculs du notebook sont centralisés dans `twin/training.py`.
-Depuis la racine, avec l'environnement Python activé :
+La commande `python -m twin.training` compare les baselines t-1/t-24, les
+moyennes mobiles, Ridge, LightGBM et XGBoost sur les dix variables contractuelles.
+Le modèle appris est choisi uniquement sur la validation; une évaluation du test
+réservé est facultative après sélection :
 
 ```bash
 python -m twin.training
-# Évaluation finale facultative, sans ajustement sur test :
 python -m twin.training --evaluate-test
 ```
 
-La commande compare les baselines t−1, t−24, moyennes mobiles 24 h/168 h,
-Ridge, LightGBM et XGBoost sur les dix variables non simulées du contrat du
-dataset. La sélection du modèle appris se fait uniquement sur validation.
-Le modèle choisi, les seuils et l'Isolation Forest sont sauvegardés dans
-`outputs/models/`.
-`--dataset` et `--output` permettent de choisir d'autres chemins.
-Le notebook `notebooks/03_modeles_reference.ipynb` appelle les mêmes fonctions
-pour afficher les tableaux et les graphiques. Le rejeu chronologique est
-disponible dans le dashboard et en CLI locale, sans écriture vers Supabase :
+Les artefacts de benchmark sont générés dans `outputs/models/` et ignorés par
+Git. Ils ne définissent pas la référence d'alerte de l'interface gestionnaire.
+
+La référence de surveillance utilise un modèle LightGBM séparé, qui dépend du
+calendrier et de la météo H-1, sans lags de consommation. Il est entraîné sur
+`train`; son seuil positif est calibré exclusivement sur `validation` :
+
+```bash
+python -m twin.reference
+```
+
+Cela produit `reference_model.joblib` et `reference_alert_rule.json` sous
+`outputs/models/`. Le test reste réservé à l'évaluation; seuil absent ou
+incompatible rend la surveillance indisponible. La prévision adaptative est
+conservée pour le benchmark mais n'est pas affichée dans l'interface opérateur.
+Les règles et limites sont décrites dans
+[docs/surveillance_operateur.md](docs/surveillance_operateur.md).
+
+## Rejeu batch local
+
+Le rejeu CLI est un calcul déterministe d'évaluation, distinct de l'horloge
+interactive Streamlit. Il prédit avant de révéler chaque mesure, limite
+l'évaluation à la partition test et enregistre ses traces sous
+`outputs/replays/` :
 
 ```bash
 python -m twin.replay --scenario hvac_overconsumption
-python -m twin.replay --scenario heatwave --duration-hours 24
 ```
 
-Le rejeu est limité à la partition test, prédit avant de révéler chaque mesure,
-et écrit des traces CSV/JSON dans `outputs/replays/`. Les injections sont
-paramétrables avec `--scenario-start`, `--duration-hours`, `--additional-kwh`
-et `--temperature-delta-c`. Les scores décrivent uniquement ces scénarios
-artificiels connus, pas la détection d'anomalies réelles.
-
-Chaque alerte persistante produit aussi une action de vérification, son motif,
-le niveau du signal et ses limites; les contextes d'occupation et de température
-intérieure sont explicitement simulés. Pour la comparaison d'impact d'une vague
-de chaleur avec et sans adaptation :
-
-```bash
-python -m twin.impact
-```
-
-Le calcul physique est une hypothèse (COP 3, tarif 0,20 €/kWh, consigne nominale
-25 °C puis 23 °C après deux heures). Il rapporte l'effet sur le confort et
-l'énergie estimée, sans pilotage automatique ni validation sur un bâtiment réel.
+L'unique scénario disponible est `hvac_overconsumption`; son amplitude, sa durée
+et son début sont configurables par les options `--additional-kwh`,
+`--duration-hours` et `--scenario-start`. L'injection s'applique à une copie des
+historiques; les métriques décrivent uniquement ce cas artificiel.

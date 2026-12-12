@@ -1,11 +1,46 @@
 # Rapport de test du prototype
 
-Date : 10 décembre 2026. Résultats de l’environnement local Windows avec
-Python 3.13.14. Les chiffres ci-dessous décrivent le jeu et les scénarios
-disponibles; ils ne constituent pas une validation sur un bâtiment réel.
-Responsable prévu dans la feuille de route : Matthis NANTAS.
+## Livraison logicielle — 12 décembre 2026
 
-## Décision synthétique
+Validation effectuée sur l'arbre Git préparé depuis la branche locale
+`delivery/pfe-clean-mvp`, base `5a704b1a92a4a5c3a8726b7ef841178b013aac07`.
+La copie temporaire propre n'incluait ni environnement virtuel, ni exports,
+ni modèle; les trois CSV sources locaux ont été copiés uniquement pour cette
+vérification et restent ignorés par Git. Les commandes Python ont utilisé
+l'environnement Python 3.12.6 déjà installé.
+
+- `python -m twin prepare` : 17 544 lignes produites, 16 700 prêtes, 2 lignes
+  météo absentes, 4 températures absentes dont 4 imputées.
+- `python -m twin load --dry-run` : 17 544 lignes, 36 lots, sans écriture
+  Supabase.
+- `python -m twin.training` : modèle retenu sur validation XGBoost, MAE
+  1,183962 kWh; artefacts générés uniquement dans `outputs/` de la copie.
+- `python -m twin.reference` : référence séparée générée, seuil positif
+  +4,075968 kWh, calibré sur 4 342 heures de validation.
+- `python -m unittest discover -s tests -v` : **74 tests réussis** depuis la
+  copie propre, dont AppTest du point d'entrée, rejeu, causalité, alarmes et HVAC.
+- `python -m compileall -q twin dashboard app.py tests` : réussite.
+- `pip check` : aucune dépendance cassée. Le Python `.venv` fourni dans le
+  checkout n'incluait pas le module `pip` pour `python -m pip`; le lanceur `pip`
+  Python 3.12 installé sur le poste a effectué ce contrôle.
+- `git diff --cached --check` : aucune erreur d'espacement.
+
+Streamlit annonce `http://127.0.0.1:8555` au lancement de l'entrée `app.py`,
+mais les requêtes HTTP localhost expirent dans cet environnement. L'URL n'est
+donc pas certifiée accessible depuis un navigateur. Une exécution AppTest distincte de `app.main()` avec les exports et modèles générés dans la copie propre ne retourne aucune exception; elle expose `Lancer`, les deux commandes HVAC, la vitesse et le réglage d’injection. Les étapes d’installation dans un environnement entièrement neuf n’ont pas été exécutées sur ce poste; l’environnement Python 3.12.6 existant a été réutilisé.
+Aucune écriture Supabase, aucun secret, CSV brut, export ou modèle généré n'a été
+ajouté à l'arbre livré.
+
+## Évaluation de référence historique — 10 décembre 2026
+
+Le reste de ce rapport conserve les mesures de l'évaluation antérieure. Il
+sert de preuve historique du benchmark XGBoost, du détecteur adaptatif antérieur
+et du calcul thermique; ces résultats ne décrivent pas les seuls parcours de
+la version courante. En particulier, le cas chaleur n'est plus une démo ni une
+commande disponible dans le produit. Les chiffres de surveillance de la version
+courante et leurs limites figurent dans
+[surveillance_operateur.md](surveillance_operateur.md).
+## Décision synthétique historique
 
 | Domaine | Résultat | Décision |
 |---|---|---|

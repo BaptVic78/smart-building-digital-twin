@@ -1,5 +1,9 @@
 # Organisation du dépôt
 
+## État du dépôt — 12 décembre 2026
+
+La version courante ajoute la vue de rejeu dans `dashboard/operator.py`, les règles de surveillance dans `twin/reference.py`, les tests associés et le thème sombre `.streamlit/config.toml`. `data/`, `outputs/`, `.venv/`, `.bdg2-source/` et les secrets restent locaux et exclus de Git. Le dashboard ne propose qu'une injection HVAC simulée. Les résultats antérieurs sont conservés comme preuves historiques datées.
+
 Rangement effectué le 14 octobre 2026. La racine conserve les points d’entrée ;
 le code, les sources, la documentation et les résultats ont leurs dossiers dédiés.
 
@@ -51,18 +55,13 @@ commandes correspondantes sont disponibles. Le portfolio PDF dans
 
 ## Fichiers de travail à conserver
 
-- `twin/`, `dashboard/`, `app.py`, `config.json`, `requirements.txt`, `sql/` et `tests/`
-  constituent l’application et ses vérifications.
-- `notebooks/01_selection_batiment.ipynb` explique le choix du bâtiment. Ce n’est
-  pas un test automatisé, malgré son ancien nom `test.ipynb`.
-- `data/imports/supabase/donnees.sql` est actuellement la source complète disponible
-  localement pour reconstruire les résultats ; les CSV BDG2 ne sont pas téléchargés.
-- `outputs/dataset/` est l’ensemble actuellement utilisé par le dashboard et le
-  chargeur. Ses fichiers sont couverts ensemble par `manifest.json` : un fichier
-  retiré isolément rend l’ensemble incomplet.
-- `.venv/` contient l’environnement Python utilisé pour lancer le projet ;
-  `.git/` contient l’historique et la connexion au dépôt distant.
-
+- `app.py`, `dashboard/`, `twin/`, `config.json`, `requirements.txt`, `.streamlit/config.toml`, `sql/` et `tests/` forment le produit, ses paramètres, son thème et ses vérifications.
+- `twin.training` produit le benchmark de prévision; `twin.reference` produit séparément le modèle et le seuil LightGBM de surveillance. La logique de rejeu de l'interface se trouve dans `dashboard/operator.py` et `twin/replay.py`.
+- `notebooks/` documente les analyses et graphiques d'origine; il n'est pas requis par le démarrage Streamlit.
+- Les CSV BDG2 locaux sont dans `data/`; un clone neuf doit les obtenir ou utiliser le dump fourni par l'utilisateur selon le README. Aucun brut n'est versionné.
+- `outputs/` contient les exports, modèles et résultats générés que l'application utilise. Ils sont ignorés par Git et doivent être reconstruits sur un clone propre.
+- `.bdg2-source/` contient une copie locale du jeu amont; `.venv/` contient l'environnement Python. Aucun des deux ne fait partie de la livraison.
+- `.git/` contient l'historique du checkout. Les références et rapports du portfolio sont conservés; aucun fichier PDF privé ne doit être ajouté.
 ## Nettoyage effectué et fichiers facultatifs
 
 | Élément | État et utilité |

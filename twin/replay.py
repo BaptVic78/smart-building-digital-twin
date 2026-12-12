@@ -22,7 +22,7 @@ def _scenario_parameters(scenario):
     start = pd.Timestamp(scenario.get("start"))
     end = pd.Timestamp(scenario.get("end"))
     if (
-        name not in {"hvac_overconsumption", "heatwave"}
+        name != "hvac_overconsumption"
         or pd.isna(start)
         or pd.isna(end)
         or start.tzinfo is not None
@@ -37,12 +37,34 @@ def _scenario_parameters(scenario):
     if not math.isfinite(additional_kwh) or additional_kwh <= 0:
         raise ValueError("additional_kwh doit être strictement positif")
 
-    temperature_delta_c = 0.0
-    if name == "heatwave":
-        temperature_delta_c = float(scenario.get("temperature_delta_c", 0))
-        if not math.isfinite(temperature_delta_c) or temperature_delta_c <= 0:
-            raise ValueError("temperature_delta_c doit être strictement positif")
-    return name, start, end, additional_kwh, temperature_delta_c
+    return start, end, additional_kwh
+
+
+def hourly_features(timestamp, visible_energy, weather):
+    row = {
+        "hour": timestamp.hour,
+        "dayofweek": timestamp.dayofweek,
+        "month": timestamp.month,
+        "is_weekend": timestamp.dayofweek >= 5,
+    }
+    for hours in (1, 24, 168):
+        row[f"consumption_lag_{hours}h_kwh"] = visible_energy.get(
+            timestamp - pd.Timedelta(hours=hours), np.nan
+        )
+    for hours in (24, 168):
+        last_hour = timestamp - pd.Timedelta(hours=1)
+        history = visible_energy.loc[
+            last_hour - pd.Timedelta(hours=hours - 1):last_hour
+        ]
+        row[f"consumption_mean_{hours}h_kwh"] = (
+            float(history.mean())
+            if len(history) == hours and history.notna().all()
+            else np.nan
+        )
+    previous_hour = timestamp - pd.Timedelta(hours=1)
+    row["outdoor_temperature_lag_1h_c"] = weather.get(previous_hour, np.nan)
+
+    return pd.DataFrame([row], columns=FEATURE_COLUMNS)
 
 
 def replay(
@@ -97,7 +119,7 @@ def replay(
     if replay_splits.empty or not replay_splits.eq("test").all():
         raise ValueError("Le rejeu d'évaluation doit rester dans la partition test")
 
-    name, injection_start, injection_end, additional_kwh, temperature_delta_c = (
+    injection_start, injection_end, additional_kwh = (
         _scenario_parameters(scenario)
     )
     if injection_start < start or injection_end > end:
@@ -106,15 +128,6 @@ def replay(
         injection_start, injection_end
     )
     work = frame.copy()
-    if name == "heatwave":
-        weather = pd.to_numeric(
-            work["outdoor_temperature_processed_c"], errors="coerce"
-        )
-        work["outdoor_temperature_processed_c"] = weather.where(
-            ~work.index.isin(replay_times[injected.to_numpy()]),
-            weather + temperature_delta_c,
-        )
-
     source_energy = pd.to_numeric(work["consumption_kwh"], errors="coerce")
     valid_energy = (
         source_energy.notna()
@@ -150,30 +163,7 @@ def replay(
     previous_exceeded = None
     previous_prediction_time = None
     for timestamp in replay_times:
-        row = {
-            "hour": timestamp.hour,
-            "dayofweek": timestamp.dayofweek,
-            "month": timestamp.month,
-            "is_weekend": timestamp.dayofweek >= 5,
-        }
-        for hours in (1, 24, 168):
-            row[f"consumption_lag_{hours}h_kwh"] = visible_energy.get(
-                timestamp - pd.Timedelta(hours=hours), np.nan
-            )
-        for hours in (24, 168):
-            last_hour = timestamp - pd.Timedelta(hours=1)
-            history = visible_energy.loc[
-                last_hour - pd.Timedelta(hours=hours - 1):last_hour
-            ]
-            row[f"consumption_mean_{hours}h_kwh"] = (
-                float(history.mean())
-                if len(history) == hours and history.notna().all()
-                else np.nan
-            )
-        previous_hour = timestamp - pd.Timedelta(hours=1)
-        row["outdoor_temperature_lag_1h_c"] = weather.get(previous_hour, np.nan)
-
-        model_features = pd.DataFrame([row], columns=FEATURE_COLUMNS)
+        model_features = hourly_features(timestamp, visible_energy, weather)
         current_dst_value = work.at[timestamp, "dst_time_issue"]
         current_dst_issue = pd.isna(current_dst_value) or bool(current_dst_value)
         if current_dst_issue or not np.isfinite(model_features.to_numpy(dtype=float)).all():
@@ -219,9 +209,7 @@ def replay(
             "residual_kwh": residual,
             "scenario_injected": timestamp in event_times,
             "injected_kwh": float(injected_kwh.at[timestamp]),
-            "injected_temperature_delta_c": (
-                temperature_delta_c if timestamp in event_times else 0.0
-            ),
+            "injected_temperature_delta_c": 0.0,
             "alert_type": alert_type,
             "isolation_score": isolation_score,
             "isolation_anomaly": isolation_anomaly,
@@ -332,15 +320,14 @@ def main():
     parser.add_argument("--output", type=Path, default=ROOT / "outputs/replays")
     parser.add_argument(
         "--scenario",
-        choices=("hvac_overconsumption", "heatwave"),
+        choices=("hvac_overconsumption",),
         default="hvac_overconsumption",
     )
     parser.add_argument("--start", default=str(DEFAULT_START))
     parser.add_argument("--end", default=str(DEFAULT_END))
     parser.add_argument("--scenario-start", default="2017-08-15 08:00:00")
     parser.add_argument("--duration-hours", type=int, default=24)
-    parser.add_argument("--additional-kwh", type=float)
-    parser.add_argument("--temperature-delta-c", type=float, default=8.0)
+    parser.add_argument("--additional-kwh", type=float, default=8.0)
     args = parser.parse_args()
 
     dataset = pd.read_csv(args.dataset)
@@ -357,21 +344,12 @@ def main():
         parser.error("--duration-hours doit être supérieur à zéro")
     scenario_start = pd.Timestamp(args.scenario_start)
     scenario_end = scenario_start + pd.Timedelta(hours=args.duration_hours - 1)
-    default_additional_kwh = (
-        8.0 if args.scenario == "hvac_overconsumption" else 4.0
-    )
     scenario = {
         "name": args.scenario,
         "start": str(scenario_start),
         "end": str(scenario_end),
-        "additional_kwh": (
-            args.additional_kwh
-            if args.additional_kwh is not None
-            else default_additional_kwh
-        ),
+        "additional_kwh": args.additional_kwh,
     }
-    if args.scenario == "heatwave":
-        scenario["temperature_delta_c"] = args.temperature_delta_c
 
     results = replay(
         dataset,

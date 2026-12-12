@@ -1,16 +1,12 @@
 """Comparaison locale des impacts d'une vague de chaleur avec et sans adaptation."""
 
-import argparse
-import json
 import math
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from .simulation import thermal
 
-ROOT = Path(__file__).resolve().parents[1]
 COMFORT_MIN_C = 19.0
 COMFORT_MAX_C = 23.0
 
@@ -339,46 +335,3 @@ def compare_heatwave_impact(
             "physical_parameters_validated_on_real_building": False,
         },
     }
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dataset", type=Path, default=ROOT / "outputs/dataset/measurements.csv")
-    parser.add_argument("--config", type=Path, default=ROOT / "config.json")
-    parser.add_argument("--output", type=Path, default=ROOT / "outputs/replays/heatwave_impact")
-    parser.add_argument("--scenario-start", default="2017-08-15 08:00:00")
-    parser.add_argument("--duration-hours", type=int, default=24)
-    parser.add_argument("--temperature-delta-c", type=float, default=8.0)
-    parser.add_argument("--recovery-hours", type=int, default=24)
-    parser.add_argument("--adaptation-delay-hours", type=int, default=2)
-    parser.add_argument("--adapted-cooling-c", type=float, default=23.0)
-    parser.add_argument("--cop", type=float, default=3.0)
-    parser.add_argument("--tariff-per-kwh", type=float, default=0.20)
-    args = parser.parse_args()
-
-    dataset = pd.read_csv(args.dataset)
-    config = json.loads(args.config.read_text(encoding="utf-8"))
-    hourly, metrics = compare_heatwave_impact(
-        dataset,
-        args.scenario_start,
-        args.duration_hours,
-        args.temperature_delta_c,
-        config["thermal"],
-        args.cop,
-        args.tariff_per_kwh,
-        args.recovery_hours,
-        args.adaptation_delay_hours,
-        args.adapted_cooling_c,
-    )
-    metrics_path = args.output.with_suffix(".json")
-    metrics_path.parent.mkdir(parents=True, exist_ok=True)
-    hourly.to_csv(args.output.with_suffix(".csv"))
-    metrics_path.write_text(
-        json.dumps(metrics, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
-    print(json.dumps(metrics, ensure_ascii=False, indent=2))
-    print(f"Résultats sauvegardés : {args.output.with_suffix('.csv')} et {metrics_path}")
-
-
-if __name__ == "__main__":
-    main()

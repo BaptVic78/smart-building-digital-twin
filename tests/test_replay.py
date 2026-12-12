@@ -147,18 +147,19 @@ class ReplayTests(unittest.TestCase):
         self.assertTrue(np.isnan(results["predicted_kwh"].loc["2017-07-01 02:00:00"]))
         self.assertFalse(results["alert_type"].notna().any())
 
-    def test_heatwave_temperature_is_visible_only_from_the_following_hour(self):
+    def test_observed_temperature_is_visible_only_from_the_following_hour(self):
         model = ConstantForecast()
-        results = replay(
-            replay_dataset(),
+        dataset = replay_dataset()
+        dataset.loc[dataset.timestamp_local.eq("2017-07-01 00:00"), "outdoor_temperature_processed_c"] = 33
+        replay(
+            dataset,
             model,
             RULE,
             {
-                "name": "heatwave",
+                "name": "hvac_overconsumption",
                 "start": "2017-07-01 00:00:00",
                 "end": "2017-07-01 01:00:00",
                 "additional_kwh": 4,
-                "temperature_delta_c": 8,
             },
             "2017-07-01 00:00:00",
             "2017-07-01 03:00:00",
@@ -166,7 +167,7 @@ class ReplayTests(unittest.TestCase):
 
         self.assertEqual(model.inputs[0]["outdoor_temperature_lag_1h_c"], 25)
         self.assertEqual(model.inputs[1]["outdoor_temperature_lag_1h_c"], 33)
-        self.assertEqual(results["injected_temperature_delta_c"].iloc[:2].tolist(), [8, 8])
+
 
 
 if __name__ == "__main__":

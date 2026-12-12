@@ -1,4 +1,5 @@
 data/
+.bdg2-source/
 venv/
 .env
 .env.*

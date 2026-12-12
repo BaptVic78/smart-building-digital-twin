@@ -1,5 +1,8 @@
 # Positionnement produit et benchmark
 
+## Périmètre effectivement livré — 12 décembre 2026
+
+La proposition de valeur et le marché ci-dessous restent des hypothèses à valider. Le produit logiciel actuel est plus étroit : un rejeu local historique et une unique injection HVAC simulée. La vue opérateur compare une référence LightGBM indépendante des lags de consommation à la mesure révélée; elle n'affiche pas le benchmark adaptatif XGBoost. Aucun capteur temps réel, diagnostic d'équipement, commande HVAC, économie mesurée ou validation utilisateur n'est fourni.
 Date de rédaction : 10 décembre 2026.
 
 Ce cadrage répond aux retours du jury sur la valeur ajoutée, les utilisateurs,
@@ -125,7 +128,7 @@ tester sont :
 | Dans le MVP | Explicitement hors MVP | Évolution possible après validation |
 |---|---|---|
 | Un bâtiment de bureaux et un jeu de données historique | Plusieurs typologies et déploiement multi-sites commercial | Essai sur plusieurs bâtiments réels |
-| Rejeu local et injection reproductible de surconsommation HVAC et de vague de chaleur | Flux de capteurs temps réel ou IoT réellement connecté | Connecteur à une GTB/BMS ou à une passerelle après étude sécurité |
+| Rejeu historique et injection HVAC locale, réglable et bornée | Flux de capteurs temps réel ou IoT réellement connecté | Connecteur à une GTB/BMS ou à une passerelle après étude sécurité |
 | Prévision à une heure comparée à une baseline | Promesse de précision universelle | Réentraînement et validation propres à chaque site |
 | Détection par résidus et seuil réglé sur la validation | Diagnostic certain de la cause physique | Données d’équipement et maintenance pour affiner les diagnostics |
 | Recommandation explicable proposée à un opérateur | Commande automatique d’actionneurs | Workflow d’approbation par l’exploitant |
