@@ -176,15 +176,15 @@ class AppTests(unittest.TestCase):
             increment.select(4).run()
             sidebar_text = "\n".join(item.value for item in app.sidebar.markdown)
             self.assertIn("Réglage +4 kWh/h", sidebar_text)
-            self.assertIn("Actif", sidebar_text)
-            self.assertIn(f"{play.scenario_hours_played}/24 h", sidebar_text)
+            self.assertIn(f"Actif \u00b7 {play.scenario_hours_played}/24 h", sidebar_text)
+            self.assertEqual(sum('class="hvac-chip' in item.value for item in app.sidebar.markdown), 1)
             increment = next(widget for widget in app.sidebar.selectbox
                              if widget.label == "Injection configuree (kWh/h)")
             increment.select(6).run()
             sidebar_text = "\n".join(item.value for item in app.sidebar.markdown)
             self.assertIn("Réglage +6 kWh/h", sidebar_text)
-            self.assertIn("Actif", sidebar_text)
-            self.assertIn(f"{play.scenario_hours_played}/24 h", sidebar_text)
+            self.assertIn(f"Actif \u00b7 {play.scenario_hours_played}/24 h", sidebar_text)
+            self.assertEqual(sum('class="hvac-chip' in item.value for item in app.sidebar.markdown), 1)
             self.assertTrue(any(item.label.startswith("Référence attendue") for item in app.metric))
             self.assertFalse(any("Prévision adaptative" in item.value for item in app.markdown))
             play.paused = True
@@ -242,8 +242,8 @@ class AppTests(unittest.TestCase):
             increment = next(widget for widget in app.sidebar.selectbox
                              if widget.label == "Injection configuree (kWh/h)")
             increment.select(6).run()
-            self.assertTrue(any("Terminé" in item.value for item in app.sidebar.markdown))
-            self.assertTrue(any("Terminé" in item.value for item in app.sidebar.markdown))
+            self.assertTrue(any("Terminé \u00b7 24/24 h" in item.value for item in app.sidebar.markdown))
+            self.assertEqual(sum('class="hvac-chip' in item.value for item in app.sidebar.markdown), 1)
             stop_scenario = next(widget for widget in app.sidebar.button
                                  if widget.label == "Arrêter le scénario")
             add_scenario = next(widget for widget in app.sidebar.button

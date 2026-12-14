@@ -114,6 +114,21 @@ def valid_energy(frame):
     return energy.where(valid)
 
 
+def night_offsets(frame, start, model):
+    """Median residual at the same local hour, frozen before replay starts."""
+    history = frame.loc[(frame.index >= start - pd.Timedelta(days=21))
+                        & (frame.index < start)
+                        & ((frame.index.hour >= 22) | (frame.index.hour < 7))]
+    energy = valid_energy(history)
+    features = history[REFERENCE_FEATURE_COLUMNS].astype(float)
+    usable = energy.notna() & np.isfinite(features).all(axis=1)
+    if not usable.any():
+        return {}
+    residual = energy[usable] - model.predict(features.loc[usable])
+    by_hour = residual.groupby(residual.index.hour)
+    return by_hour.median()[by_hour.count() >= 14].to_dict()
+
+
 def calibrated_overconsumption_threshold(rule):
     """Return the compatible reference threshold, or None if uncalibrated."""
     try:
@@ -233,6 +248,7 @@ class Playback:
     reference_model: object | None = None
     scenario_increment_kwh: int = DEFAULT_HVAC_INCREMENT_KWH
     scenario_hours_played: int = 0
+    night_offsets_kwh: dict = field(default_factory=dict)
 
     def schedule_hvac(self, start, increment_kwh=DEFAULT_HVAC_INCREMENT_KWH):
         active = (self.scenario_start is not None and not self.scenario_stopped
@@ -261,6 +277,9 @@ class Playback:
         at = self.cursor
         row = replay_hour(frame, at, model, self.injected_measurements, self.reference_model,
                           include_adaptive=False)
+        if at.hour in self.night_offsets_kwh and finite(row["reference_kwh"]):
+            row["reference_kwh"] = max(0.0, row["reference_kwh"] + self.night_offsets_kwh[at.hour])
+            row["reference_residual_kwh"] = row["actual_kwh"] - row["reference_kwh"]
         if self.scenario_start is not None and not self.scenario_stopped and self.scenario_start <= at <= self.scenario_end:
             row["actual_kwh"] = row["actual_kwh"] + self.scenario_increment_kwh if finite(row["actual_kwh"]) else np.nan
             self.injected_measurements[at] = row["actual_kwh"]
@@ -402,10 +421,19 @@ def panel(frame, dates, path, speed=10, forecast_model=None, reference_rule=None
         now = monotonic()
         launch_disabled = (start is None or reference_model is None
                            or calibrated_overconsumption_threshold(reference_rule or {}) is None)
+        calibrate_nights = st.checkbox(
+            "Calibrer la référence nocturne sur les 21 jours précédents", value=True,
+            key="calibrate_replay_nights",
+            help="De 22 h à 6 h incluses, la médiane des écarts à la même heure est figée au départ "
+                 "(14 mesures valides minimum par heure). Désactivez si un incident est suspecté "
+                 "pendant la période de calibration.",
+        )
         if st.button("Lancer", disabled=launch_disabled, key="replay_launch"):
             play = Playback(pd.Timestamp(start), pd.Timestamp(dates[-1]), now, speed)
             play.monitor = ResidualMonitor.from_rule(reference_rule or {})
             play.reference_model = reference_model
+            if calibrate_nights:
+                play.night_offsets_kwh = night_offsets(frame, start, reference_model)
             if st.session_state.pop("hvac_pending", False):
                 play.schedule_hvac(start, st.session_state.get("hvac_increment_kwh", DEFAULT_HVAC_INCREMENT_KWH))
             st.session_state.playback = play
@@ -472,6 +500,12 @@ def panel(frame, dates, path, speed=10, forecast_model=None, reference_rule=None
 def render_readings(frame, play, start, exports_updated_at=None,
                     reference_rule=None, reference_error=None):
     time_slot = st.empty()
+    if play and play.night_offsets_kwh:
+        st.caption(f"Référence nocturne calibrée au départ sur 21 jours · "
+                   f"{len(play.night_offsets_kwh)}/9 heures locales couvertes. "
+                   "Correction figée pour tout le rejeu.")
+    elif play:
+        st.caption("Référence nocturne du modèle · aucune correction locale appliquée.")
     monitor = play.monitor.snapshot() if play and play.monitor else ResidualMonitor.from_rule(reference_rule or {}).snapshot()
     metric_container = f"operator_kpis_{monitor['state']}"
     metrics = st.container(key=metric_container).columns(4)
@@ -632,41 +666,25 @@ def scenario_state():
     pending = st.session_state.get("hvac_pending", False)
     active_replay = play is not None and not play.stopped and play.cursor <= play.end
     used = play is not None and play.scenario_start is not None
-    scheduled = active_replay and used and not play.scenario_stopped and play.cursor <= play.scenario_end
+    scheduled = (
+        active_replay and used and not play.scenario_stopped
+        and play.cursor <= play.scenario_end
+    )
     count = play.scenario_hours_played if used else 0
-    status, tone = "Prêt", "ready"
     if pending:
-        status, tone = "Programmé au démarrage", "queued"
+        status, tone = "Programmé · au démarrage", "queued"
+    elif scheduled and play.paused:
+        status, tone = f"En pause · {count}/{HVAC_DURATION_HOURS} h", "queued"
+    elif scheduled and count == 0:
+        status, tone = f"Programmé · {count}/{HVAC_DURATION_HOURS} h", "queued"
     elif scheduled:
-        if play.paused:
-            status, tone = f"En pause · {count}/{HVAC_DURATION_HOURS} h", "queued"
-        elif not count:
-            status, tone = "Programmé à la prochaine heure", "queued"
-        else:
-            status, tone = f"Injection active · {count}/{HVAC_DURATION_HOURS} h", "active"
+        status, tone = f"Actif · {count}/{HVAC_DURATION_HOURS} h", "active"
+    elif used and play.scenario_stopped:
+        status, tone = f"Arrêté · {count}/{HVAC_DURATION_HOURS} h", "stopped"
+    elif used and play.cursor > play.end and play.cursor <= play.scenario_end:
+        status, tone = f"Fin du rejeu · {count}/{HVAC_DURATION_HOURS} h", "stopped"
     elif used:
-        if play.scenario_stopped:
-            status = f"Arrêté · {count}/{HVAC_DURATION_HOURS} h"
-        elif play.cursor > play.end and play.cursor <= play.scenario_end:
-            status = f"Fin du rejeu · {count}/{HVAC_DURATION_HOURS} h"
-        else:
-            status = f"Terminé · {count}/{HVAC_DURATION_HOURS} h"
-
-    # Keep the configured amplitude separate from whether an injection is running.
-    if pending:
-        status, tone = "Programmé au démarrage", "queued"
-    elif scheduled:
-        if play.paused:
-            status, tone = f"En pause · {count}/{HVAC_DURATION_HOURS} h", "queued"
-        else:
-            status, tone = f"Actif · {count}/{HVAC_DURATION_HOURS} h", "active"
-    elif used:
-        if play.scenario_stopped:
-            status, tone = f"Arrêté · {count}/{HVAC_DURATION_HOURS} h", "stopped"
-        elif play.cursor > play.end and play.cursor <= play.scenario_end:
-            status, tone = f"Fin du rejeu · {count}/{HVAC_DURATION_HOURS} h", "stopped"
-        else:
-            status, tone = f"Terminé · {count}/{HVAC_DURATION_HOURS} h", "done"
+        status, tone = f"Terminé · {count}/{HVAC_DURATION_HOURS} h", "done"
     else:
         status, tone = "Inactif", "ready"
     return play, pending, active_replay, used, scheduled, status, tone
@@ -676,21 +694,21 @@ def write_scenario_status(slot):
     *_, status, tone = scenario_state()
     increment = st.session_state.get("hvac_increment_kwh", DEFAULT_HVAC_INCREMENT_KWH)
     slot.markdown(
-        f'<span class="hvac-chip {tone}"><strong>Réglage +{increment} kWh/h</strong>'
-        f'<span class="hvac-state">{status}</span></span>',
+        f'<span class="hvac-chip {tone}"><span class="hvac-setting">Réglage +{increment} kWh/h</span>'
+        f'<strong class="hvac-state">{status}</strong></span>',
         unsafe_allow_html=True,
     )
-
 
 def scenario_panel():
     play, pending, active_replay, used, scheduled, _, _ = scenario_state()
     st.markdown(
         """<style>
         .hvac-label {font-size:.73rem;font-weight:750;letter-spacing:.11em;color:#82ceb8;}
-        .hvac-chip {display:flex;flex-direction:column;gap:.18rem;margin:.25rem 0 .55rem;
-            padding:.45rem .6rem;border-radius:.55rem;border:1px solid #50616a;
-            font-size:.82rem;background:#233039;color:#d7e2e5;}
-        .hvac-state {font-weight:750;}
+        .hvac-chip {display:flex;align-items:center;justify-content:space-between;gap:.45rem;
+            flex-wrap:wrap;margin:.25rem 0 .55rem;padding:.45rem .6rem;border-radius:.55rem;
+            border:1px solid #50616a;font-size:.82rem;background:#233039;color:#d7e2e5;}
+        .hvac-setting {color:#c2d0d5;}
+        .hvac-state {font-weight:750;white-space:nowrap;}
         .hvac-chip.queued {border-color:#bd8235;background:#33291e;color:#ffce90;}
         .hvac-chip.active {border-color:#35b78e;background:#173a32;color:#a2f0d4;}
         .hvac-chip.stopped,.hvac-chip.done {border-color:#62717b;color:#d7e2e5;}
