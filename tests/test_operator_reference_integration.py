@@ -53,3 +53,14 @@ class OperatorReferenceIntegrationTests(unittest.TestCase):
                 active = above & above.shift(fill_value=False)
                 np.testing.assert_array_equal(np.array(states) == "active", active)
 
+    def test_insufficient_prior_history_uses_raw_reference(self):
+        frame = pd.read_csv(DATA, parse_dates=["timestamp_local"]).set_index("timestamp_local")
+        model = joblib.load(MODELS / "reference_model.joblib")["model"]
+        start = pd.Timestamp("2017-08-14 02:00")
+        frame = frame.loc[start - pd.Timedelta(days=13):start]
+        offsets = night_offsets(frame, start, model)
+        self.assertEqual(offsets, {})
+        play = Playback(start, start, 0, reference_model=model, night_offsets_kwh=offsets)
+        play.tick(0, frame, None)
+        raw = model.predict(reference_features(frame.loc[[start]]))[0]
+        self.assertAlmostEqual(play.records[start]["reference_kwh"], raw)

@@ -421,19 +421,11 @@ def panel(frame, dates, path, speed=10, forecast_model=None, reference_rule=None
         now = monotonic()
         launch_disabled = (start is None or reference_model is None
                            or calibrated_overconsumption_threshold(reference_rule or {}) is None)
-        calibrate_nights = st.checkbox(
-            "Calibrer la référence nocturne sur les 21 jours précédents", value=True,
-            key="calibrate_replay_nights",
-            help="De 22 h à 6 h incluses, la médiane des écarts à la même heure est figée au départ "
-                 "(14 mesures valides minimum par heure). Désactivez si un incident est suspecté "
-                 "pendant la période de calibration.",
-        )
         if st.button("Lancer", disabled=launch_disabled, key="replay_launch"):
             play = Playback(pd.Timestamp(start), pd.Timestamp(dates[-1]), now, speed)
             play.monitor = ResidualMonitor.from_rule(reference_rule or {})
             play.reference_model = reference_model
-            if calibrate_nights:
-                play.night_offsets_kwh = night_offsets(frame, start, reference_model)
+            play.night_offsets_kwh = night_offsets(frame, start, reference_model)
             if st.session_state.pop("hvac_pending", False):
                 play.schedule_hvac(start, st.session_state.get("hvac_increment_kwh", DEFAULT_HVAC_INCREMENT_KWH))
             st.session_state.playback = play
