@@ -492,12 +492,6 @@ def panel(frame, dates, path, speed=10, forecast_model=None, reference_rule=None
 def render_readings(frame, play, start, exports_updated_at=None,
                     reference_rule=None, reference_error=None):
     time_slot = st.empty()
-    if play and play.night_offsets_kwh:
-        st.caption(f"Référence nocturne calibrée au départ sur 21 jours · "
-                   f"{len(play.night_offsets_kwh)}/9 heures locales couvertes. "
-                   "Correction figée pour tout le rejeu.")
-    elif play:
-        st.caption("Référence nocturne du modèle · aucune correction locale appliquée.")
     monitor = play.monitor.snapshot() if play and play.monitor else ResidualMonitor.from_rule(reference_rule or {}).snapshot()
     metric_container = f"operator_kpis_{monitor['state']}"
     metrics = st.container(key=metric_container).columns(4)
